@@ -1,0 +1,10 @@
+node_modules/
+.env*
+*.glb
+*.fbx
+*.blend
+*.png
+*.jpg
+*.mp3
+*.wav
+*.zip
