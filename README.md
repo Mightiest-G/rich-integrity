@@ -1,3 +1,3 @@
 # Rich Integrity
 
-Asset manifest + pipeline scripts. Game code currently lives in the Grok project (not yet exported locally); assets live on Cloudflare R2 bucket `rich-integrity-assets`. Export code from Grok and commit here to complete the repo.
+Editable game source exported from the Grok project (2026-12-23), plus asset manifest + pipeline scripts. Assets (models/audio/art) live on Cloudflare R2 bucket `rich-integrity-assets` and stay out of git. One preview-auth secret was redacted on import (`REDACTED_IN_EXPORT`); supply real credentials via environment.

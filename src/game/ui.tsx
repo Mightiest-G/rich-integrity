@@ -1,0 +1,878 @@
+import { FlaskConical, Pause, RotateCcw } from "lucide-react";
+import { REGROUP_HOLD_MS, RING, RING_KEYS, RING_LABELS, activateRing, type RingId } from "./controls.ts";
+import type { Save, SaveWhere } from "./saves.ts";
+import { useEffect, useLayoutEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ENCOUNTERS, HEROES, HERO_ORDER, JOKES, REGION_META, SKILLS, SPOTS, objective, skillsFor } from "./data.ts";
+import { joy, look } from "./input.ts";
+import { anchors, recenterOrbit, sim } from "./sim.ts";
+import { crackStage, formatTime, useGame } from "./store.ts";
+import { heroStats, xpToNext } from "./stats.ts";
+import type { HeroId } from "./types.ts";
+
+export function Overlay() {
+  const phase = useGame((s) => s.phase);
+  const region = useGame((s) => s.region);
+  const contrast = useGame((s) => s.contrast);
+  return (
+    <div className={`pointer-events-none absolute inset-0 ${contrast ? "contrast" : ""}`} data-region={region}>
+      {phase === "title" && <Title />}
+      {phase !== "title" && phase !== "success" && phase !== "gameover" && <Hud />}
+      {phase === "talk" && <Talk />}
+      {(phase === "choose" || phase === "enemy" || phase === "qte") && <Battle />}
+      {/* toast + damage numbers sit under the modal overlays */}
+      {phase !== "pause" && phase !== "gameover" && phase !== "success" && <Toast />}
+      {phase === "explore" && <Victory />}
+      {phase === "qte" && <Qte />}
+      {phase === "fieldqte" && <FieldQte />}
+      {phase === "pause" && <PauseMenu />}
+      {phase === "gameover" && <GameOver />}
+      {phase === "success" && <Success />}
+      <SaveLoadGate />
+    </div>
+  );
+}
+
+// Gamepad presses cannot unlock browser audio (only a key press or a tap can), so the Title
+// says so until one has happened. Local state only: nothing in the store.
+let soundUnlocked = false;
+function SoundHint() {
+  const [unlocked, setUnlocked] = useState(soundUnlocked);
+  useEffect(() => {
+    if (soundUnlocked) return undefined;
+    const done = (e: Event) => {
+      if (e.type === "keydown" && ["Shift", "Control", "Alt", "Meta", "Escape"].includes((e as KeyboardEvent).key)) return;
+      soundUnlocked = true;
+      setUnlocked(true);
+    };
+    window.addEventListener("pointerdown", done);
+    window.addEventListener("keydown", done);
+    return () => {
+      window.removeEventListener("pointerdown", done);
+      window.removeEventListener("keydown", done);
+    };
+  }, []);
+  if (unlocked) return null;
+  return (
+    <p role="status" className="mt-2 font-sans text-xs text-paper/80">
+      Press any key or tap for sound
+    </p>
+  );
+}
+
+function Title() {
+  const start = useGame((s) => s.start);
+  const cont = useGame((s) => s.continueSave);
+  const hasSave = useGame((s) => s.hasSave);
+  return (
+    <div className="pointer-events-none flex h-full flex-col justify-end bg-gradient-to-t from-ink via-ink/80 to-transparent p-5 pb-24 md:justify-center md:p-16">
+      <p className="font-sans text-xs tracking-[0.28em] text-muted uppercase">Selena's watch</p>
+      <h1 className="mt-2 max-w-xl font-display text-5xl leading-none text-paper md:text-7xl">
+        Rich <span className="leak-text">Integrity</span>
+      </h1>
+      <p className="mt-4 max-w-md font-sans text-base leading-relaxed text-paper/90">
+        Walter is dying. The only dose is in the Apothecary Lord's castle. Warden, Pusher S, and Trippy Toppy
+        cross four regions before the pill cracks.
+      </p>
+      <p className="mt-3 max-w-md font-sans text-sm text-muted">
+        W forward, A turns left, D turns right, S back. The watch runs during travel and battle. It pauses for talk and the menu.
+      </p>
+      <div className="pointer-events-auto mt-6 flex flex-wrap gap-3">
+        <button type="button" className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink" onClick={() => start("trial")}>
+          Start
+        </button>
+        <button type="button" className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring" onClick={() => start("full")}>
+          Full three hundred
+        </button>
+        {hasSave && (
+          <button type="button" className="min-h-12 rounded-full px-5 font-sans text-base text-muted" onClick={cont}>
+            Continue
+          </button>
+        )}
+      </div>
+      <p className="mt-3 font-sans text-xs text-muted">Field trial is twenty minutes. The full dose is five hours, as written.</p>
+      <SoundHint />
+      <p className="mt-2 max-w-md font-sans text-xs text-muted">Drag anywhere, or hold Look, to orbit the party all the way around.</p>
+      <LookStick recenter className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20" />
+    </div>
+  );
+}
+
+// Own component so the 4 Hz clock update doesn't re-render the whole HUD.
+function Clock() {
+  const region = useGame((s) => s.region);
+  const remaining = useGame((s) => s.remainingMs);
+  const duration = useGame((s) => s.durationMs);
+  const stage = crackStage(remaining, duration);
+  return (
+    <div className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 flex flex-col items-end gap-1" data-stage={stage}>
+      <div className="capsule" aria-hidden>
+        <svg className="cracks" viewBox="0 0 80 32">
+          {stage >= 1 && <path d="M40 5 L36 16 L43 18 L33 28" />}
+          {stage >= 2 && <path d="M26 8 L31 15 L22 22" />}
+          {stage >= 3 && <path d="M54 6 L49 14 L58 21 L50 28" />}
+          {stage >= 4 && <path d="M16 16 L24 14 M60 12 L70 18" />}
+        </svg>
+        <i className="drip" />
+      </div>
+      <p className="font-display text-xl text-paper [text-shadow:0_1px_3px_rgba(0,0,0,0.75)]">{formatTime(remaining)}</p>
+      <p
+        data-region-label
+        className="rounded-full bg-ink/80 px-2.5 py-0.5 font-sans text-xs tracking-widest text-paper/90 uppercase"
+      >
+        {REGION_META[region].name}
+      </p>
+    </div>
+  );
+}
+
+function Hud() {
+  const region = useGame((s) => s.region);
+  const flags = useGame((s) => s.flags);
+  const defeated = useGame((s) => s.defeated);
+  const pause = useGame((s) => s.togglePause);
+  const phase = useGame((s) => s.phase);
+  const [hint, setHint] = useState<string | null>(null);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const s = useGame.getState();
+      if (s.phase !== "explore") {
+        setHint((h) => (h ? null : h));
+        return;
+      }
+      let best: string | null = null;
+      let bestD = Infinity;
+      for (const spot of SPOTS[s.region]) {
+        if (spot.id === "hilt" && !s.flags.burned) continue;
+        if (spot.kind === "vine" && s.flags.vines) continue;
+        const reach = spot.id === "esmeralda" || spot.id === "walter" ? 3.2 : 2.5;
+        const d = Math.hypot(spot.x - sim.x, spot.z - sim.z);
+        if (d < reach && d < bestD) {
+          best = `E · ${spot.label}`;
+          bestD = d;
+        }
+      }
+      // enemies in view: say what's coming (E engages a gate guardian)
+      for (const enc of ENCOUNTERS[s.region]) {
+        if (s.defeated.includes(enc.id) || (enc.id === "c-lord" && !s.flags.lab)) continue;
+        const o = sim.foeOff[enc.id];
+        const d = Math.hypot(enc.x + (o?.x ?? 0) - sim.x, enc.z + (o?.z ?? 0) - sim.z);
+        if (d < 5 && d < bestD + 2.5) {
+          const guard = enc.id === "f-beast" || enc.id === "g-spirit";
+          best = guard ? "E · Fight the guardian" : "Enemies ahead · walk in to fight";
+          bestD = d - 2.5;
+        }
+      }
+      setHint((h) => (h === best ? h : best));
+    }, 150);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <>
+      <Clock />
+      <div className="absolute top-[max(1rem,env(safe-area-inset-top))] left-4 max-w-56">
+        {/* backing: white text was unreadable over the yellow fields */}
+        <p data-objective className="rounded-2xl bg-ink/75 px-3 py-1.5 font-sans text-sm leading-snug text-paper">{objective(region, flags, defeated)}</p>
+        {phase === "explore" && (
+          <button type="button" className="pointer-events-auto mt-3 inline-flex min-h-11 items-center gap-2 rounded-full bg-ink/80 px-3 text-paper leak-ring" onClick={pause}>
+            <Pause className="size-4" /> Menu
+          </button>
+        )}
+      </div>
+      <PartyDock />
+      {(phase === "explore" || phase === "talk") && (
+        <LookStick
+          className={
+            phase === "talk"
+              ? "absolute top-[42%] right-3 z-20"
+              : "absolute right-3 bottom-[calc(max(1.25rem,env(safe-area-inset-bottom))+9.5rem)] z-20 md:bottom-[max(1.25rem,env(safe-area-inset-bottom))]"
+          }
+        />
+      )}
+      {phase === "explore" && <ExploreControls hint={hint} />}
+    </>
+  );
+}
+
+function PartyDock() {
+  const party = useGame((s) => s.party);
+  const flags = useGame((s) => s.flags);
+  const fighters = useGame((s) => s.fighters);
+  const phase = useGame((s) => s.phase);
+  const fighting = phase === "choose" || phase === "enemy" || phase === "qte";
+  return (
+    <div className={fighting ? "absolute top-[calc(8.75rem+env(safe-area-inset-top))] md:top-[calc(7rem+env(safe-area-inset-top))] left-3 flex flex-col gap-1.5 md:gap-2" : "absolute top-[calc(8rem+env(safe-area-inset-top))] left-3 flex flex-col gap-1.5 md:top-auto md:bottom-6 md:gap-2"}>
+      {HERO_ORDER.map((id) => {
+        const live = fighters.find((f) => f.id === id);
+        const base = party[id];
+        const stats = heroStats(id, base.level, flags);
+        const vigor = live ? live.vigor : base.vigor;
+        const div = live ? live.div : base.div;
+        const vmax = live ? live.vigorMax : stats.vigorMax;
+        const dmax = live ? live.divMax : stats.divMax;
+        return (
+          <div key={id} className="w-36 rounded-2xl bg-ink/90 px-2 py-1 md:w-52 md:py-1.5">
+            <div className="flex items-baseline justify-between">
+              <span className="font-sans text-xs text-paper">{HEROES[id].short}</span>
+              <span className="font-sans text-xs text-muted">Lv {live?.level ?? base.level}</span>
+            </div>
+            <div className="mt-1 flex items-center gap-1" title={`Vigor (HP) ${Math.round(vigor)}/${vmax}`}>
+              <span className="w-6 font-sans text-[9px] leading-none text-vigor">HP</span>
+              <div className="bar vigor flex-1">
+                <span style={{ width: `${Math.max(0, Math.min(100, (vigor / vmax) * 100))}%` }} />
+              </div>
+            </div>
+            <div className="mt-1 flex items-center gap-1" title={`Divine (spell points) ${Math.round(div)}/${dmax}`}>
+              <span className="w-6 font-sans text-[9px] leading-none text-divine">DIV</span>
+              <div className="bar divine flex-1">
+                <span style={{ width: `${Math.max(0, Math.min(100, (div / dmax) * 100))}%` }} />
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ExploreControls({ hint }: { hint: string | null }) {
+  const interact = useGame((s) => s.interact);
+  const fire = useGame((s) => s.fire);
+  return (
+    <>
+      {hint && (
+        <div className="absolute bottom-44 left-1/2 -translate-x-1/2 rounded-full bg-ink/80 px-4 py-2 font-sans text-sm text-paper">
+          {hint}
+        </div>
+      )}
+      <div
+        className="pointer-events-auto absolute bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] left-3 stick grid place-items-center md:hidden"
+        onPointerDown={(e) => {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          moveStick(e);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) moveStick(e);
+        }}
+        onPointerUp={() => {
+          joy.x = 0;
+          joy.y = 0;
+        }}
+      >
+        <span className="nub" style={{ transform: `translate(${joy.x * 28}px, ${-joy.y * 28}px)` }} />
+      </div>
+      <div className="pointer-events-auto absolute right-3 bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] flex flex-col gap-2 md:hidden">
+        <button type="button" className="min-h-12 min-w-16 rounded-full bg-ink/80 px-4 font-sans text-paper leak-ring" onClick={interact}>
+          Use
+        </button>
+        <button type="button" className="min-h-12 min-w-16 rounded-full bg-ink/80 px-4 font-sans text-paper leak-ring" onClick={fire}>
+          Fire
+        </button>
+      </div>
+      <button
+        type="button"
+        aria-label="Recenter camera"
+        title="Recenter camera (R)"
+        className="pointer-events-auto absolute top-[calc(6.5rem+env(safe-area-inset-top))] right-4 grid size-11 place-items-center rounded-full bg-ink/80 text-paper leak-ring"
+        onClick={recenterOrbit}
+      >
+        <RotateCcw className="size-4" />
+      </button>
+      <p className="pointer-events-none absolute bottom-6 left-1/2 hidden -translate-x-1/2 rounded-full bg-ink/70 px-3 py-1.5 font-sans text-[13px] text-paper/90 md:block">Drag or Look stick orbits 360 · Wheel zoom · R recenter · E use · F fire</p>
+    </>
+  );
+}
+
+function moveStick(e: ReactPointerEvent<HTMLDivElement>) {
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const dx = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
+  const dy = (rect.top + rect.height / 2 - e.clientY) / (rect.height / 2);
+  joy.x = Math.max(-1, Math.min(1, dx));
+  joy.y = Math.max(-1, Math.min(1, dy));
+}
+
+function LookStick({ className, recenter = false }: { className: string; recenter?: boolean }) {
+  const [p, setP] = useState({ x: 0, y: 0 });
+  useEffect(() => {
+    return () => {
+      look.x = 0;
+      look.y = 0;
+    };
+  }, []);
+  const set = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dx = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
+    const dy = (rect.top + rect.height / 2 - e.clientY) / (rect.height / 2);
+    const x = Math.max(-1, Math.min(1, dx));
+    const y = Math.max(-1, Math.min(1, dy));
+    look.x = x;
+    look.y = y;
+    setP({ x, y });
+  };
+  const release = () => {
+    look.x = 0;
+    look.y = 0;
+    setP({ x: 0, y: 0 });
+  };
+  return (
+    <div className={`pointer-events-none flex flex-col items-center gap-1 ${className}`}>
+      <div
+        className="pointer-events-auto stick grid place-items-center"
+        aria-label="Orbit camera"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          set(e);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) set(e);
+        }}
+        onPointerUp={release}
+        onPointerCancel={release}
+      >
+        <span className="nub" style={{ transform: `translate(${p.x * 28}px, ${-p.y * 28}px)` }} />
+      </div>
+      <span className="pointer-events-none font-sans text-[10px] tracking-[0.18em] text-paper/80 uppercase">Look</span>
+      {recenter && (
+        <button
+          type="button"
+          aria-label="Recenter camera"
+          className="pointer-events-auto grid size-9 place-items-center rounded-full bg-ink/80 text-paper leak-ring"
+          onClick={recenterOrbit}
+        >
+          <RotateCcw className="size-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Talk() {
+  const talk = useGame((s) => s.talk);
+  const index = useGame((s) => s.talkIndex);
+  const next = useGame((s) => s.advanceTalk);
+  const line = talk[index];
+  if (!line) return null;
+  return (
+    // a div, not a <button>: a focused button also "clicks" on Space/Enter
+    // keyup, so one key press advanced twice and then focus got lost
+    <div
+      role="button"
+      tabIndex={-1}
+      data-talk
+      className="pointer-events-auto absolute inset-x-3 bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] cursor-pointer rounded-3xl bg-ink/90 p-4 text-left leak-ring select-none md:inset-x-auto md:right-8 md:bottom-8 md:max-w-lg"
+      onClick={next}
+    >
+      <p className="font-sans text-xs tracking-widest text-muted uppercase">{line.speaker}</p>
+      <p className="mt-1 font-display text-xl leading-snug text-paper">{line.text}</p>
+      <p className="mt-2 font-sans text-xs text-muted">Continue · Space / Enter / E / click</p>
+    </div>
+  );
+}
+
+function Battle() {
+  const fighters = useGame((s) => s.fighters);
+  const queue = useGame((s) => s.queue);
+  const phase = useGame((s) => s.phase);
+  const targetId = useGame((s) => s.targetId);
+  const pick = useGame((s) => s.pickTarget);
+  const spellOpen = useGame((s) => s.spellOpen);
+  const log = useGame((s) => s.log);
+  const chain = useGame((s) => s.chain);
+  const me = fighters.find((f) => f.id === queue[0]);
+  const foes = fighters.filter((f) => f.side === "enemy");
+  return (
+    <>
+      {/* turn order: top centre, under the objective line */}
+      <div data-turn-order className="absolute inset-x-3 top-[calc(env(safe-area-inset-top)+6.75rem)] flex flex-nowrap gap-1 overflow-x-auto [scrollbar-width:none] md:inset-x-auto md:top-[calc(env(safe-area-inset-top)+1rem)] md:left-1/2 md:max-w-[40vw] md:-translate-x-1/2 md:flex-wrap md:justify-center md:overflow-visible">
+        {queue.map((id) => {
+          const f = fighters.find((x) => x.id === id);
+          if (!f || f.vigor <= 0) return null;
+          return (
+            <span key={id} className={`shrink-0 rounded-full px-1.5 py-0.5 font-sans text-[11px] md:px-2 md:py-1 md:text-xs ${id === queue[0] ? "bg-paper text-ink" : "bg-ink/70 text-paper"}`}>
+              {f.name.split(" ")[0].slice(0, 7)}
+            </span>
+          );
+        })}
+        {chain > 0 && <span className="rounded-full px-2 py-1 font-sans text-xs leak-text">chain {chain}</span>}
+      </div>
+      {/* targets: right column under the timer */}
+      <div className="absolute top-[calc(env(safe-area-inset-top)+8.75rem)] right-3 flex flex-col items-end gap-2 md:top-[calc(env(safe-area-inset-top)+6.5rem)]">
+        {foes.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            disabled={phase !== "choose"}
+            onClick={() => pick(f.id)}
+            className={`pointer-events-auto min-h-11 rounded-2xl bg-ink/80 px-3 text-left ${targetId === f.id ? "leak-ring" : ""}`}
+          >
+            <span className="block font-sans text-xs text-paper">{f.name}</span>
+            <span className="bar vigor mt-1 block w-24">
+              <span style={{ width: `${(f.vigor / f.vigorMax) * 100}%` }} />
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:left-60">
+      <div className="rounded-2xl bg-ink/75 px-3 py-2">
+        {log.slice(-3).map((line, i) => (
+          <p key={i} className="font-sans text-sm text-paper/90">{line}</p>
+        ))}
+      </div>
+      {phase === "choose" && me?.side === "party" && !spellOpen && <Actions />}
+      {phase === "choose" && spellOpen && me && <Spells hero={me.kind as HeroId} level={me.level} div={me.div} />}
+      {phase === "enemy" && me?.side !== "party" && <p className="font-sans text-sm text-muted">Their turn.</p>}
+      </div>
+      <LookStick recenter className="absolute top-[46%] right-3 z-20" />
+    </>
+  );
+}
+
+// Battle ring (UI plan v0.8): five segments, clockwise from the top. Dose and Halt
+// are separate on-screen buttons OFF the ring. Regroup only fires after a 0.5 s hold.
+const RING_R = 100;
+const RING_HUB = 36;
+function wedge(i: number) {
+  const a0 = ((i * 72 - 36) * Math.PI) / 180;
+  const a1 = ((i * 72 + 36) * Math.PI) / 180;
+  const p = (r: number, a: number) => `${(Math.sin(a) * r).toFixed(2)} ${(-Math.cos(a) * r).toFixed(2)}`;
+  return `M ${p(RING_HUB, a0)} L ${p(RING_R, a0)} A ${RING_R} ${RING_R} 0 0 1 ${p(RING_R, a1)} L ${p(RING_HUB, a1)} A ${RING_HUB} ${RING_HUB} 0 0 0 ${p(RING_HUB, a0)} Z`;
+}
+function labelAt(i: number, r = 68) {
+  const a = (i * 72 * Math.PI) / 180;
+  return { x: Math.sin(a) * r, y: -Math.cos(a) * r };
+}
+
+function Actions() {
+  const store = useGame;
+  const pause = useGame((s) => s.togglePause);
+  const dose = useGame((s) => s.usePotion);
+  const potions = useGame((s) => s.items.potion);
+  const focus = useGame((s) => s.ringFocus);
+  const holding = useGame((s) => s.regroupHold);
+  const setFocus = useGame((s) => s.setRingFocus);
+  const holdStart = useGame((s) => s.holdRegroupStart);
+  const holdEnd = useGame((s) => s.holdRegroupEnd);
+  const me = useGame((s) => s.fighters.find((f) => f.id === s.queue[0]));
+  const hold = (id: RingId) =>
+    id === "regroup"
+      ? {
+          onPointerDown: (e: ReactPointerEvent<SVGGElement>) => {
+            e.preventDefault();
+            setFocus(4);
+            holdStart("touch");
+          },
+          onPointerUp: () => holdEnd("touch"),
+          onPointerLeave: () => holdEnd("touch"),
+          onPointerCancel: () => holdEnd("touch"),
+        }
+      : { onClick: () => activateRing(id, store.getState()) };
+  const side = "pointer-events-auto inline-flex min-h-12 w-full flex-col items-center justify-center rounded-full px-4 font-sans text-sm";
+  return (
+    <div className="flex items-end justify-center gap-3 md:items-center md:gap-6" data-battle-actions>
+      <div data-ring className="pointer-events-auto relative size-[min(64vw,15rem)] shrink-0 select-none md:size-72">
+        <svg viewBox="-104 -104 208 208" className="size-full touch-none" role="group" aria-label="Battle actions">
+          {RING.map((id, i) => {
+            const at = labelAt(i);
+            const on = focus === i;
+            return (
+              <g
+                key={id}
+                data-ring-segment={id}
+                role="button"
+                aria-label={id === "regroup" ? "Regroup (hold 0.5 seconds)" : RING_LABELS[id]}
+                className="cursor-pointer"
+                {...hold(id)}
+              >
+                <path d={wedge(i)} className={on ? "fill-paper stroke-ink" : "fill-ink/85 stroke-paper/50"} strokeWidth={1.5} />
+                <text x={at.x} y={at.y - 2} textAnchor="middle" className={`font-sans text-[11px] ${on ? "fill-ink" : "fill-paper"}`}>
+                  {RING_LABELS[id]}
+                </text>
+                <text x={at.x} y={at.y + 12} textAnchor="middle" className={`hidden font-sans text-[9px] md:inline ${on ? "fill-ink/70" : "fill-muted"}`}>
+                  {RING_KEYS[id]}
+                </text>
+                {id === "regroup" && (
+                  <text x={at.x} y={at.y + 22} textAnchor="middle" className={`font-sans text-[8px] ${on ? "fill-ink/70" : "fill-muted"}`} data-hold-cue>
+                    hold 0.5 s
+                  </text>
+                )}
+                {id === "regroup" && holding && (
+                  <circle cx={at.x} cy={at.y + 4} r={22} fill="none" className="stroke-paper" strokeWidth={3} strokeDasharray="138.2" strokeDashoffset="138.2" data-hold-ring>
+                    <animate attributeName="stroke-dashoffset" from="138.2" to="0" dur={`${REGROUP_HOLD_MS / 1000}s`} fill="freeze" />
+                  </circle>
+                )}
+              </g>
+            );
+          })}
+          <circle r={RING_HUB - 4} className="fill-ink stroke-paper/40" strokeWidth={1} />
+          <text y={2} textAnchor="middle" className="fill-paper font-display text-[12px]">{me?.name.split(" ")[0] ?? ""}</text>
+          <text y={14} textAnchor="middle" className="fill-muted font-sans text-[7px]">acts</text>
+        </svg>
+      </div>
+      <div className="flex w-36 flex-col gap-2 md:w-56">
+        <button type="button" data-dose className={`${side} bg-paper text-ink`} onClick={dose}>
+          <span className="inline-flex items-center gap-2"><FlaskConical className="size-4" /> Dose {potions}</span>
+          <span className="text-[11px] text-ink/70"><span className="hidden md:inline">Q · </span>Y on pad</span>
+        </button>
+        <button type="button" data-halt className={`${side} text-paper leak-ring`} onClick={pause}>
+          <span>Halt</span>
+          <span className="text-[11px] text-muted">Esc / Start also pause</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Spells({ hero, level, div }: { hero: HeroId; level: number; div: number }) {
+  const cast = useGame((s) => s.cast);
+  const close = useGame((s) => s.closeSpells);
+  const padFocus = useGame((s) => s.spellFocus);
+  const list = skillsFor(hero, level, false);
+  return (
+    <div className="pointer-events-auto grid max-h-48 grid-cols-1 gap-2 overflow-y-auto">
+      {list.map((sk, i) => (
+        <button key={sk.id} type="button" data-spell={sk.id} data-pad-focus={padFocus === i ? "true" : undefined} aria-current={padFocus === i ? "true" : undefined} disabled={div < sk.cost} className={`min-h-12 rounded-2xl bg-paper px-3 text-left text-ink disabled:opacity-40 ${padFocus === i ? "outline-2 outline-offset-2 outline-paper" : ""}`} onClick={() => cast(sk.id)}>
+          <span className="font-sans text-sm">{sk.name}</span>
+          <span className="ml-2 font-sans text-xs text-ink/70">{sk.cost} div · {sk.blurb}</span>
+        </button>
+      ))}
+      {list.length === 0 && <p className="font-sans text-sm text-muted">No spells yet.</p>}
+      <button type="button" className="min-h-11 font-sans text-sm text-paper" onClick={close}>Back</button>
+    </div>
+  );
+}
+
+/** Start the reaction window only once the prompt has actually painted
+ *  (two rAFs after layout); under heavy lag the old 800 ms timer expired
+ *  before the prompt was ever drawn. */
+function useQteShown() {
+  const seq = useGame((s) => s.qteSeq);
+  const shown = useGame((s) => s.qteShown);
+  useLayoutEffect(() => {
+    let a = 0;
+    let b = 0;
+    a = requestAnimationFrame(() => {
+      b = requestAnimationFrame(() => shown(seq));
+    });
+    return () => {
+      cancelAnimationFrame(a);
+      cancelAnimationFrame(b);
+    };
+  }, [seq, shown]);
+}
+
+function Qte() {
+  const digit = useGame((s) => s.qteDigit);
+  const answer = useGame((s) => s.answerQte);
+  useQteShown();
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-28 flex justify-center">
+      <div className="pointer-events-auto rounded-2xl bg-ink/70 px-4 py-3 text-center">
+        <p className="font-sans text-xs tracking-widest text-muted uppercase">Chain</p>
+        <p className="font-display text-5xl text-paper">{digit}</p>
+        <div className="mt-3 grid grid-cols-4 gap-2">
+          {[1, 2, 3, 4].map((n) => (
+            <button key={n} type="button" className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
+              {n}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FieldQte() {
+  const field = useGame((s) => s.field);
+  const answer = useGame((s) => s.answerQte);
+  useQteShown();
+  if (!field) return null;
+  const title = field.id === "fish" ? "Hook" : field.id === "pillars" ? "Pillar" : "Dodge";
+  return (
+    <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/45">
+      <div className="text-center">
+        <p className="font-sans text-xs tracking-widest text-muted uppercase">{title} {field.step + 1}/{field.steps}</p>
+        <p className="font-display text-7xl text-paper">{field.digit}</p>
+        <div className="mt-3 grid grid-cols-4 gap-2">
+          {[1, 2, 3, 4].map((n) => (
+            <button key={n} type="button" className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
+              {n}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PauseMenu() {
+  const party = useGame((s) => s.party);
+  const flags = useGame((s) => s.flags);
+  const items = useGame((s) => s.items);
+  const marks = useGame((s) => s.marks);
+  const resume = useGame((s) => s.togglePause);
+  const save = useGame((s) => s.openSaveLoad);
+  const title = useGame((s) => s.toTitle);
+  const contrast = useGame((s) => s.toggleContrast);
+  const mute = useGame((s) => s.toggleMute);
+  const muted = useGame((s) => s.muted);
+  const potion = useGame((s) => s.usePotion);
+  const hi = useGame((s) => s.contrast);
+  return (
+    <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/80 p-4">
+      <div className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-ink p-5 leak-ring">
+        <h2 className="font-display text-3xl text-paper">Halted</h2>
+        <p className="mt-1 font-sans text-sm text-muted">The watch is still.</p>
+        <ul className="mt-4 space-y-3">
+          {HERO_ORDER.map((id) => {
+            const h = party[id];
+            const stats = heroStats(id, h.level, flags);
+            return (
+              <li key={id}>
+                <p className="font-sans text-sm text-paper">{HEROES[id].name} · Lv {h.level} · {HEROES[id].role}</p>
+                <p className="font-sans text-xs text-muted">
+                  Vigor {h.vigor}/{stats.vigorMax} · Divination {h.div}/{stats.divMax} · Atk {stats.atk} · Def {stats.def} · Education {h.xp}/{xpToNext(h.level)}
+                </p>
+              </li>
+            );
+          })}
+        </ul>
+        <p className="mt-4 font-sans text-sm text-paper">Potions {items.potion} · Antidotes {items.antidote}</p>
+        {marks.length > 0 && <p className="mt-1 font-sans text-xs text-muted">{marks.join(" · ")}</p>}
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={resume}>Resume</button>
+          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
+          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
+          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>{hi ? "Contrast on" : "Contrast"}</button>
+          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={mute}>{muted ? "Sound off" : "Sound"}</button>
+          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-danger" onClick={title}>Title</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Save / Load (UI plan v0.8): a load-only autosave row above three manual slots.
+// From Title -> Continue it only loads; from Halted -> Save it saves and loads.
+function SaveLoadGate() {
+  const open = useGame((s) => s.saveMenu);
+  return open ? <SaveLoad /> : null;
+}
+
+function saveLine(sv: Save) {
+  const mode = sv.dose === "full" ? "Full three hundred" : "20-minute trial";
+  return `${REGION_META[sv.region]?.name ?? sv.region} · ${mode} · ${formatTime(sv.remainingMs)} left`;
+}
+
+function savedWhen(sv: Save) {
+  if (!sv.savedAt) return "Saved · from the old one-slot save (no time recorded)";
+  return `Saved · ${new Date(sv.savedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+}
+
+function SlotBody({ sv }: { sv: Save | null }) {
+  if (!sv) return <p className="mt-2 font-sans text-sm text-muted">Empty</p>;
+  return (
+    <>
+      <p className="mt-1 font-sans text-sm text-paper">{saveLine(sv)}</p>
+      <p className="font-sans text-xs text-muted">{HERO_ORDER.map((id) => `${HEROES[id].name.split(" ")[0]} Lv ${sv.party[id]?.level ?? "?"}`).join(" · ")}</p>
+      <p className="font-sans text-[11px] text-muted">{savedWhen(sv)}</p>
+    </>
+  );
+}
+
+function SaveLoad() {
+  const from = useGame((s) => s.saveMenu);
+  const saves = useGame((s) => s.saves);
+  const sel = useGame((s) => s.saveSel);
+  const confirm = useGame((s) => s.saveConfirm);
+  const select = useGame((s) => s.selectSlot);
+  const requestSave = useGame((s) => s.requestSave);
+  const overwrite = useGame((s) => s.confirmOverwrite);
+  const cancel = useGame((s) => s.cancelSaveConfirm);
+  const load = useGame((s) => s.loadFrom);
+  const back = useGame((s) => s.closeSaveLoad);
+  const region = useGame((s) => s.region);
+  const remaining = useGame((s) => s.remainingMs);
+  const canSave = from === "halted";
+  const loadIt = (w: SaveWhere) => load(w);
+  const btn = "pointer-events-auto min-h-11 rounded-full px-4 font-sans text-sm disabled:opacity-40";
+  return (
+    <div data-save-load={from} className="pointer-events-auto absolute inset-0 z-40 flex overflow-y-auto bg-ink/85 p-4">
+      <div className="m-auto w-full max-w-3xl rounded-3xl bg-ink p-5 leak-ring">
+        <h2 className="text-center font-display text-3xl text-paper">Save / Load</h2>
+        {canSave && <p className="mt-1 text-center font-sans text-sm text-muted">Current run · {REGION_META[region].name} · {formatTime(remaining)} left</p>}
+        <p className="text-center font-sans text-xs text-muted">Back / B / Start / Esc · {canSave ? "returns to Halted" : "returns to Title"}</p>
+        <div data-autosave-row className="mt-4 flex items-center gap-3 rounded-2xl px-4 py-3 leak-ring">
+          <div className="min-w-0 flex-1">
+            <p className="font-sans text-sm text-paper">Autosave · not a manual slot</p>
+            <SlotBody sv={saves.auto} />
+            <p className="font-sans text-[11px] text-muted">Load only · written at region entrances and at the start checkpoint · a manual Save cannot overwrite this row</p>
+          </div>
+          <button type="button" data-load-auto className={`${btn} bg-paper text-ink`} disabled={!saves.auto} onClick={() => loadIt("auto")}>Load</button>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+          {saves.slots.map((sv, i) => (
+            <button
+              key={i}
+              type="button"
+              data-slot={i + 1}
+              aria-pressed={sel === i}
+              onClick={() => select(i)}
+              className={`pointer-events-auto min-h-24 rounded-2xl px-4 py-3 text-left ${sel === i ? "bg-paper/10 ring-2 ring-paper" : "leak-ring"}`}
+            >
+              <p className="flex justify-between font-sans text-sm text-paper"><span>Slot {i + 1}</span>{sel === i && <span className="text-xs text-muted">selected</span>}</p>
+              <SlotBody sv={sv} />
+            </button>
+          ))}
+        </div>
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          <button type="button" data-load-slot className={`${btn} text-paper leak-ring`} disabled={!saves.slots[sel]} onClick={() => loadIt(sel as SaveWhere)}>Load slot {sel + 1}</button>
+          {canSave && (
+            <button type="button" data-save-slot className={`${btn} bg-paper text-ink`} onClick={() => requestSave(sel)}>Save to slot {sel + 1}</button>
+          )}
+          <button type="button" data-back className={`${btn} text-paper leak-ring`} onClick={back}>Back</button>
+        </div>
+        {confirm !== null && (
+          <div role="alertdialog" aria-label={`Overwrite slot ${confirm + 1}?`} data-overwrite-confirm className="mx-auto mt-4 max-w-md rounded-2xl bg-ink px-4 py-3 text-center ring-2 ring-paper">
+            <p className="font-display text-xl text-paper">Overwrite slot {confirm + 1}?</p>
+            {saves.slots[confirm] && <p className="font-sans text-sm text-muted">{saveLine(saves.slots[confirm]!)} will be replaced.</p>}
+            <p className="font-sans text-xs text-muted">This cannot be undone. Manual Save never writes the autosave row.</p>
+            <div className="mt-3 flex justify-center gap-2">
+              <button type="button" autoFocus data-cancel className={`${btn} bg-paper text-ink`} onClick={cancel}>Cancel</button>
+              <button type="button" data-overwrite className={`${btn} text-paper leak-ring`} onClick={overwrite}>Overwrite</button>
+            </div>
+            <p className="mt-1 font-sans text-[11px] text-muted">Esc, B and Start cancel and stay here.</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function GameOver() {
+  const joke = useGame((s) => s.joke);
+  const region = useGame((s) => s.region);
+  const retry = useGame((s) => s.retry);
+  const title = useGame((s) => s.toTitle);
+  const reason = useGame((s) => s.failReason);
+  const [n, setN] = useState(0);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce) {
+      setN(joke.length);
+      setDone(true);
+      return;
+    }
+    const id = window.setInterval(() => {
+      setN((v) => {
+        if (v >= joke.length) {
+          window.clearInterval(id);
+          setDone(true);
+          return v;
+        }
+        return v + 1;
+      });
+    }, 42);
+    return () => window.clearInterval(id);
+  }, [joke]);
+  return (
+    <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/88 p-5" data-region={region}>
+      <div className="w-full max-w-lg text-center">
+        <p className="font-display text-5xl text-paper">Noooo!</p>
+        <div className="mx-auto mt-4 w-fit" data-stage={4}>
+          <div className="capsule scale-125">
+            <i className="drip" />
+          </div>
+        </div>
+        <p className="mt-6 font-display text-2xl leading-snug text-paper">{joke.slice(0, n)}</p>
+        {done && <p className="mt-3 font-sans text-base text-muted">Walter's time has run out… You failed.</p>}
+        {done && reason === "wipe" && <p className="mt-1 font-sans text-sm text-muted">The party is down. {JOKES[region] ? "" : ""}</p>}
+        {done && (
+          <div className="mt-6 flex justify-center gap-3">
+            <button type="button" className="min-h-12 rounded-full bg-good px-5 font-sans text-ink" onClick={retry}>Retry</button>
+            <button type="button" className="min-h-12 rounded-full bg-danger px-5 font-sans text-paper" onClick={title}>Main menu</button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Success() {
+  const title = useGame((s) => s.toTitle);
+  const again = useGame((s) => s.start);
+  return (
+    <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/75 p-5">
+      <div className="max-w-lg text-center">
+        <p className="font-sans text-xs tracking-widest text-muted uppercase">Delivered</p>
+        <h2 className="mt-2 font-display text-4xl text-paper">Dad, I got the medicine!</h2>
+        <p className="mt-3 font-sans text-base text-paper/90">Walter's breath catches, then deepens. The cracked pill holds.</p>
+        <div className="mt-6 flex justify-center gap-3">
+          <button type="button" className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink" onClick={() => again("trial")}>Again</button>
+          <button type="button" className="min-h-12 rounded-full px-5 font-sans text-paper leak-ring" onClick={title}>Main menu</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Victory() {
+  const v = useGame((s) => s.victory);
+  const close = useGame((s) => s.dismissVictory);
+  useEffect(() => {
+    if (!v) return;
+    const id = window.setTimeout(close, 6000);
+    return () => window.clearTimeout(id);
+  }, [v, close]);
+  if (!v) return null;
+  return (
+    <div data-victory className="pointer-events-auto absolute top-1/4 left-1/2 w-72 -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close}>
+      <p className="font-sans text-xs tracking-widest text-muted uppercase">Victory</p>
+      <p className="mt-1 font-display text-lg leading-snug text-paper">{v.foes}</p>
+      <p className="mt-2 font-sans text-sm text-paper">+{v.xp} XP each</p>
+      {v.levels.map((l) => (
+        <p key={l} className="font-sans text-sm text-good">{l}</p>
+      ))}
+      <p className="mt-1 font-sans text-sm text-paper/85">{v.items.length ? `Found: ${v.items.join(", ")}` : "No items."}</p>
+      <p className="mt-2 font-sans text-xs text-muted">The path is clear.</p>
+    </div>
+  );
+}
+
+function Toast() {
+  const toast = useGame((s) => s.toast);
+  const floats = useGame((s) => s.floats);
+  if (!toast && floats.length === 0) return null;
+  return (
+    <>
+      <div className="absolute top-28 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
+        {toast && <p className="rounded-full bg-ink/85 px-4 py-2 text-center font-sans text-sm text-paper">{toast}</p>}
+        {floats
+          .filter((f) => !f.target || !anchors[f.target])
+          .map((f) => (
+            <p key={f.id} className={`float-in font-display text-2xl ${f.tone === "heal" ? "text-good" : "text-paper"}`}>{f.text}</p>
+          ))}
+      </div>
+      {floats
+        .filter((f) => f.target && anchors[f.target])
+        .map((f) => {
+          const a = anchors[f.target!];
+          // a string of hits lands several numbers on one target: spread them over
+          // three lanes (by id) so neighbours never sit on top of each other
+          const lane = f.id % 3;
+          return (
+            <p
+              key={f.id}
+              data-float-target={f.target}
+              className={`float-in absolute -translate-x-1/2 -translate-y-full font-display text-3xl drop-shadow-[0_2px_2px_rgba(0,0,0,0.9)] ${f.tone === "heal" ? "text-good" : "text-paper"}`}
+              style={{ left: `calc(${a.x}% + ${(lane - 1) * 46}px)`, top: `calc(${a.y}% - ${lane * 14}px)` }}
+            >
+              {f.text}
+            </p>
+          );
+        })}
+    </>
+  );
+}
+
+export const SKILL_COUNT = SKILLS.length;

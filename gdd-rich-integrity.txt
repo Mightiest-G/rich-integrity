@@ -1,0 +1,355 @@
+﻿Rich Integrity   ·   Grok Build  ·  Blender in the browser  ·  Steam
+RICH INTEGRITY
+Game Design Document  ·  Revision B
+A time-sensitive quest to save a dying father. Turn-based combat, four regions, and a cracked pill timer. Built with Grok Build and Blender in the browser. Shipped on Steam.
+Field
+	This revision
+	Title
+	Rich Integrity
+	Genre
+	3D story RPG, turn-based combat
+	Builder
+	Grok Build (chat Build Mode + CLI)
+	3D authoring
+	Blender in the browser, driven by Grok Build via Blender Lab MCP
+	Runtime
+	Browser 3D client (glTF from Blender), packaged as a Steam desktop app
+	Platform
+	Steam only — Windows primary, Steam Deck via Steam Input. No consoles.
+	Audience
+	RPG fans, ages 13–35
+	Playtime
+	About 5 hours
+	Tone
+	Urgent, emotional, stylized semi-real
+	0. What changed in this revision
+Revision A specified Unreal Engine 5 and a four-platform release (Steam, PlayStation, Xbox, Nintendo Switch). Revision B keeps the story, party, timer, regions, and level cap. It replaces the engine and the store.
+Was
+	Now
+	Unreal Engine 5
+	Grok Build authors the game. Blender in the browser authors the 3D.
+	Blueprints and C++
+	TypeScript gameplay client, plus bpy scripts inside Blender.
+	Lumen, Nanite, Niagara, UMG
+	EEVEE lookdev, baked light, glTF kits, Blender particles, HTML/CSS HUD.
+	Steam, PS5, Xbox Series, Switch
+	Steam only. No console certification.
+	PlayStation face buttons
+	Keyboard plus Steam Input (Xbox-layout glyphs, Deck-safe).
+	Nanite kilometer meshes
+	Same region fiction, streamed Blender kits inside a poly budget.
+	Design intent is unchanged: a 300-minute pill timer, three heroes, four regions, and two endings. Production intent is now something Grok Build can actually assemble and Steam can actually sell.
+1. Game overview
+1.1 Core concept
+Warden Campbell, joined by Pusher S and Trippy Toppy, must retrieve life-saving medicine for Warden’s father, Walter Campbell, before a 300-minute in-game timer expires. They cross Forest, Pond Area, Grasslands, and Castle to confront the Apothecary Lord, who hoards the medicine. The journey is about family, sacrifice, and resilience. Two endings: the medicine is delivered, or Walter dies.
+1.2 Pillars
+* Urgency is visible. The cracked pill is always on screen and gets worse as minutes vanish.
+* Combat is readable. Turns are agility-ordered. A short QTE can chain the next ally.
+* Places feel different. Four regions, four palettes, four enemy bands.
+* The pill is the brand. Logo, timer, potions, and menu chrome share one capsule language.
+* Steam is the only door. One build, one store page, one cloud-save path.
+1.3 Story summary
+Walter Campbell is dying. The only dose that can save him sits in the Apothecary Lord’s castle. Warden takes a watch Selena gave him, loads a custom gun, and leaves with two allies who do not owe him this errand. Pusher S fights because the road is interesting. Trippy Toppy fights because someone has to stand in front. The Lord is not a random villain: the lab in the castle explains why the medicine was locked away. Success is a delivery. Failure is a cough that stops.
+2. Production stack
+One sentence stack
+Grok Build writes the game. Blender in the browser makes the worlds and characters. Steam sells the packaged build. Unreal is not in the pipeline. Consoles are not in the plan.
+	2.1 Grok Build
+Grok Build is the production lead. Chat Build Mode is used for fast playable slices: HUD, combat menu, timer states, and a greybox region the team can click through in the browser. The Grok Build CLI owns the repo: scene scripts, balance tables, save format, Steamworks hooks, and export automation.
+* Plans from this document, then implements one vertical slice before widening.
+* Drives Blender through the official Blender Lab MCP server. Scene inspect first, then bpy. Viewport screenshots come back as review evidence.
+* Does not invent an Unreal project, a console target, or a second engine “just in case.”
+2.2 Blender in the browser
+All hero meshes, kits, rigs, materials, and lookdev live in Blender. The session is the browser-connected Blender Lab workflow: Grok Build talks to the MCP server, the server talks to the Blender add-on, and bpy runs in the live scene. Artists can also open the same .blend locally. The source of truth is the .blend, not an engine level.
+* Characters: modeled, weighted, and clipped in Blender. Export glTF/GLB with Idle, Walk, Attack, Cast, Hurt, Death.
+* Regions: collections per kit (trees, reeds, ruins, castle modules). Instancing stays in Blender; the runtime instances the same glTF.
+* Lookdev: EEVEE for the playable palette, Cycles only for store renders and the logo animation.
+* VFX authoring: Blender particle systems and shader cracks. Baked sprite sheets or short glTF clips ship in the client. No Niagara.
+* Lighting: baked probes and painted lamps. No Lumen. Storm flashes in the Castle are timed emissive pulses, not dynamic GI.
+2.3 Steam runtime
+The playable game is a browser 3D client that loads Blender glTF. Grok Build authors it in TypeScript (Three.js, WebGPU where present, WebGL2 fallback). That client is packaged as a Steam desktop app so players install it from Steam, not from a loose browser tab. Steamworks covers cloud saves, achievements, and the overlay. Steam Input remaps keyboard and controller.
+Primary ship target is Windows 10/11 on Steam. Steam Deck is a stretch goal on reduced settings, using the same build and Steam Input. Linux and macOS depots are optional after the Windows page is live. PlayStation, Xbox, and Nintendo Switch are out of scope for this revision.
+2.4 Why this stack fits the game
+* Turn-based combat does not need a 60 Hz action engine. A browser client can hold three heroes, a turn queue, and a QTE window.
+* The pill timer is a mesh plus particles. Blender can author it; the client only has to play the crack states.
+* Four regions are kits, not open-world terrain systems. Streamed glTF cells stay inside a browser memory budget.
+* Steam-only removes TRC/XR/Lotcheck. The 5-hour scope stays an indie slice instead of a multi-SKU port.
+3. Gameplay mechanics
+3.1 Core loop
+* Explore a 3D region. Enemies are visible. Loot is potions and gear. Objects react: fungi, vines, levers, fishing spots.
+* Combat starts on contact. Spells, QTEs, and party synergies resolve the fight.
+* Education (XP) levels the party to a cap of 50 and unlocks the skill list.
+* The 300-minute timer keeps the main path ahead of side content. Pond fishing and Grassland puzzles pay, but they spend minutes.
+3.2 Timer
+A 3D pill sits top-right. Cracks glow. Leak particles intensify as time drops. Color of the leak follows the region: green in the Forest, blue at the Pond, gold in the Grasslands, violet in the Castle. The mesh and crack masks are Blender assets. The client swaps crack states at 75, 50, 25, and 10 percent remaining.
+* Counts in real time. About 5 hours. Pauses in menus, dialogue, and cutscenes.
+* Hit zero: game-over cutscene. Walter dies. Warden says “Noooo!”
+* Side content is allowed. It is never free.
+3.3 Combat
+Turn-based fights play in a small arena dressed with the current region kit: misty forest floor, pond bank, grassland ruin, castle hall. Arenas are Blender scenes, not Unreal sublevels.
+Turn order uses Agility. Lower Agility acts later and waits longer. Cooldown = 2s × (100 / Agility). A side bar of character icons shows the queue. Icons are rendered busts exported from Blender, not engine widgets.
+Action menu
+Pill-themed radial, built as HTML/CSS inside the Steam client. Bindings are Steam Input actions, not console face buttons.
+Action
+	Keyboard
+	Steam Input
+	Effect
+	Abuse Now
+	1
+	South (A)
+	Basic attack. No Divination.
+	Spells
+	2
+	West (X)
+	Opens that hero’s spell list. Costs Divination.
+	Cover Your Asses
+	3
+	East (B)
+	Halves incoming damage. +10% Divination.
+	Let’s Switch
+	4
+	North (Y)
+	Skip turn. Next cooldown −20%.
+	Regroup
+	R
+	RB
+	60% flee chance, modified by enemy level.
+	Halt Action
+	Esc
+	Start
+	Pauses battle. Timer pauses with it.
+	QTE chain
+* After an action, a random prompt appears for 0.8 seconds: 1, 2, 3, or 4.
+* Success starts the next ally’s action and adds 5% damage per link, capped at 25%.
+* Failure returns to normal turn order.
+* Input timing lives in the client. Grok Build owns the buffer. No Blueprint graph.
+Stats
+* Vigor (V): health. 200–20,000 across the party growth band.
+* Divination (D): magic pool. 100–10,000.
+* Attack / Defense: damage and mitigation. Roughly 30–3,250.
+* Precision / Agility: hit chance and turn speed.
+* Education: XP. Level cap 50 for the party, 70 for the Apothecary Lord.
+4. Characters
+4.1 Party
+Hero
+	Role
+	Look
+	Lv. 1 stats
+	Warden Campbell
+	Sharpshooter. Precision and ally buffs. Male, 5'10", about 30.
+	Worn jacket, Selena’s watch, custom gun.
+	V 200, D 150, Atk 40, Pre 65, Agi 60, Def 30
+	Pusher S
+	Attacker. Multi-target and a sword gauge. Female, 5'3", about 20.
+	Sleek armor, glowing sword, forward stance.
+	V 250, D 100, Atk 65, Pre 50, Agi 50, Def 50
+	Trippy Toppy
+	Tank and healer. Genderless, about 6'.
+	Ant-like exoskeleton, boxing gloves, still posture.
+	V 400, D 200, Atk 50, Pre 30, Agi 30, Def 65
+	All three are Blender armatures with a shared humanoid-enough clip set so Grok Build can retarget gestures. Trippy Toppy keeps extra glove and antenna bones. Those are not forced through a humanoid preset.
+4.2 Growth
+Cap is 50 for the party and 70 for the Lord. Growth is linear: a stat equals its level-1 value times current level. That rule is easy to put in a JSON table and easy to break in playtests, which is the point of shipping it as data.
+Hero at level 50
+	Vigor
+	Divination
+	Attack
+	Precision
+	Agility
+	Defense
+	Warden
+	10,000
+	7,500
+	2,000
+	3,250
+	3,000
+	1,500
+	Pusher S
+	12,500
+	5,000
+	3,250
+	2,500
+	2,500
+	2,500
+	Trippy Toppy
+	20,000
+	10,000
+	2,500
+	1,500
+	1,500
+	3,250
+	4.3 Warden skills
+* Lv. 3 — Warden’s Water Waltz. One bullet, 100 Vigor. Buffs two allies: +20% Attack, +10% Speed, 2 turns.
+* Lv. 7 — Dad, I Got This! Four bullets, 80 Vigor each, random targets. 80% Precision check, stun, halves enemy Vigor.
+* Lv. 12 — Scourge Plague! Bomb, 120 Vigor to all. 20% Confusion. −10% Attack, −20% Defense and Precision, 3 turns.
+* Lv. 15 — Precision Boost. Passive +10% Precision.
+* Lv. 20 — Bullet Barrage. Six bullets, 50 Vigor each, random.
+* Lv. 25 — Quick Reload. −10% spell cooldown.
+* Lv. 30 — Piercing Shot. 100 Vigor, pierces up to three enemies.
+* Lv. 35 — Critical Eye. +5% crit chance.
+* Lv. 40 — Warden’s Wrath. Channel 1 turn, then 300 Vigor and a 2-turn stun.
+* Lv. 45 — Agile Maneuvers. +15% Agility.
+* Lv. 50 — Master Sharpshooter. 20% chance to ignore Defense.
+4.4 Pusher S skills
+* Lv. 3 — Half n Half. Slashes three enemies for 100 Vigor. 25% chance to split into two clones at 50% stats.
+* Lv. 7 — Charger. +50% sword gauge. Full gauge: 200 Vigor, and the design treats a full-gauge hit as an instant kill on non-bosses.
+* Lv. 12 — Sheathe Sword Surge. Slash 80 Vigor on up to four enemies, sheathe for 60, then 20 Vigor per turn for 3 turns.
+* Lv. 15 — Sword Mastery. +10% Attack.
+* Lv. 20 — Elemental Slash. 150 Vigor plus burn or freeze for 3 turns.
+* Lv. 25 — Swift Strikes. +10% Speed.
+* Lv. 30 — Blade Dance. 80 Vigor to all, 20% crit.
+* Lv. 35 — Elemental Affinity. +15% elemental damage.
+* Lv. 40 — Unleash Fury. Fills the gauge and releases twice.
+* Lv. 45 — Resilient Fighter. +20% Defense.
+* Lv. 50 — Sword Saint. A third attack in a chain triggers Sheathe Sword Surge.
+4.5 Trippy Toppy skills
+* Lv. 3 — Trippy Toppy Trouble. Two punches, 60 Vigor each, daze 2 turns.
+* Lv. 7 — Trippy Toppy Tonic. Heals allies for 50% Vigor.
+* Lv. 12 — Trippy Toppy Fortify. Deflects one attack aimed at Warden or Pusher S.
+* Lv. 15 — Tough Exoskeleton. +10% Defense.
+* Lv. 20 — Ant Strength. +50% Attack for 3 turns.
+* Lv. 25 — Healing Aura. Allies regen 5% Vigor per turn.
+* Lv. 30 — Ground Pound. 100 Vigor to all, −20% Attack for 2 turns.
+* Lv. 35 — Fortified Stance. Defend reflects 20% damage.
+* Lv. 40 — Trippy Toppy Shield. Absorbs 200 Vigor for the party for 2 turns.
+* Lv. 45 — Unyielding. Below 30% Vigor: +30% Defense, +20% Attack.
+* Lv. 50 — Guardian’s Resolve. Fortify is applied at battle start.
+4.6 Enemies
+* Forest: level 1–15. Imps, fungal spores. Groups of 1–3.
+* Pond Area: level 10–20. Water sprites, venomous frogs. Groups of 1–2.
+* Grasslands: level 15–30. Wolf packs, elemental spirits. Groups of 2–4.
+* Castle: level 35–50. Specters, knights. Groups of 3–5. A level-35 knight is 35 times the base enemy stat block.
+Education examples scale so a full clear can reach 50 by the Castle. A level-15 imp is about 150 XP. Exact curves live in balance JSON, not in code.
+Apothecary Lord
+Level 70 castle boss. Stats are 70 times the base block (Vigor on the order of 35,000, Attack on the order of 7,000). He buffs his side +20% Attack, debuffs the party −20% Defense, heals 200 Vigor every fifth turn, and poisons for 20 Vigor per turn for 3 turns when Trippy Toppy acts. At 70% Vigor he summons level-50 minions. At 30% the pattern escalates. Visual: robed skeletal figure, glowing potion, splash particles authored in Blender and played back in the client.
+This fight is the balance risk. A level-50 party against a level-70 boss with minions will need a damage-dealt and damage-taken pass before the Steam page goes live. Do not treat the linear formula as final.
+5. Environments
+Region fiction stays the same size on paper. Production does not. Each region is a set of Blender kits streamed as cells. The player still walks a forest, a pond, fields, and a castle. The client never loads a Nanite kilometer mesh.
+Region
+	Fiction size
+	Runtime read
+	Enemy band
+	Forest
+	1 km²
+	Narrow trail cells, fog cards, fungi kits
+	1–15
+	Pond Area
+	0.5 km²
+	Circular path, reflection plane, one cave cell
+	10–20
+	Grasslands
+	1.5 km²
+	Trail plus grass impostors, ruin kit
+	15–30
+	Castle
+	1 km²
+	Corridor modules, lab set, boss hall
+	35–50, boss 70
+	5.1 Forest
+Dense mist, twisted trees, blue and purple fungi, dim green light. Fog is a Blender volume baked to a gradient card, not a Lumen fog volume. Trails branch to chests. Vines open only if Pusher S is in the party. Fungi grant +5% Divination and a lore line. Mini-boss: fungal beast, level 15, drops an antidote herb. Narrative beat: uncertainty. Warden checks the watch. Pusher S teases Trippy Toppy. Audio: leaves, hoots, somber strings.
+5.2 Pond Area
+Glowing blue algae, willow shapes, lush bank, dawn sky. Reflections are a planar probe, not ray-traced Lumen water. A shallow shortcut and a hidden cave hold an amulet (+10% Vigor). Fishing is a short QTE that grants a +50 Vigor fish. Bark strips make antidotes. The pill leak reflects in the pond as a simple mirrored sprite. Narrative beat: respite. Warden talks about Walter. Esmeralda’s shrine hints at the Lord. Audio: water, frogs, flute.
+5.3 Grasslands
+Rolling fields, tall yellow grass as cards and clumps, arches and pillars, clear sky. Grass hides a sword hilt (+15% Attack). Pillar puzzles are QTEs and grant +20% Wisdom — treat Wisdom as a Precision-adjacent puzzle stat, not a seventh combat stat, unless playtests need it in the damage formula. Warden’s gun can burn grass to reveal paths. Mini-boss: wind spirit, level 30, drops the Castle map. Narrative beat: the party starts to trust each other. Pusher S mentions a boyfriend. Audio: wind, birds, horns.
+5.4 Castle
+Gothic shell, spires, storm sky, cracked stone, stained glass, potion lab. Stone is a tiled Blender material on modular walls, not Nanite geometry. Lightning is an emissive flash on a sky card. Maze corridors, spike traps dodged with a QTE, secret doors with armor (+30% Vigor). Vials buff or deal 50 Vigor. Levers open shortcuts. Boss is the Apothecary Lord. Narrative beat: the lab states his motive. Success line: “Dad, I got the medicine!” Audio: footsteps, thunder, organ.
+6. User interface
+6.1 HUD
+* Timer: top-right 3D pill. Crack state and leak color follow time and region.
+* Party: bottom-left bars. Yellow Vigor, orange Divination, Blender bust icons.
+* Menu: pill radial. Character info, status, save. Opened with Esc or Start. Timer pauses.
+* Glyphs: keyboard labels by default. Steam Input swaps in controller glyphs. No PlayStation symbols in the shipping UI.
+6.2 Game over
+Triggers on a party wipe or an empty timer, after a 5-second cutscene of Walter’s death and Warden’s scream. Background is a blurred still of the current region. The pill is centered and leaking. The Lord stands mid-left, potion swirling, with a region particle (spores, droplets, pollen, ash). Text box is gothic, pill-bordered, white with a soft glow. Retry is a green pill. Main Menu is a red pill.
+The Lord delivers one joke, letter by letter, over 5–7 seconds:
+* Forest: “Lost in the woods? My potions could’ve cured your sense of direction!”
+* Pond: “Drowned in that pond? My elixirs keep you afloat better than lily pads!”
+* Grasslands: “Withered in the fields? My tonics grow stronger than your pathetic grass!”
+* Castle: “Crushed in my castle? No pill can fix your broken will!”
+Then: “Walter’s time has run out… You failed.” Retry loads the last checkpoint and keeps items and levels. Main Menu writes the save. Text scale 18–30 pt. Contrast toggle for colorblind players. Mouse, keyboard, and Steam Input all work.
+6.3 Audio on the fail screen
+* Somber piano loop, about 20 seconds, with a light region filter.
+* Pill crack 0.5s, potion gurgle 0.3s, text clicks 0.1s, Lord’s laugh 1s.
+7. Art and audio
+7.1 Style
+Stylized semi-real. Cracked surfaces, glowing edges, capsule silhouettes. Lookdev happens in Blender EEVEE so the Steam client is matching a picture, not guessing a PBR setup from Unreal.
+* Characters: jacket and watch, sword, gloves. Rigged in Blender. Game clips only. No cinematic-only rig.
+* Environments: kit meshes, trim sheets, a small set of hero props per region.
+* Effects: crack masks, potion splashes, QTE sparks. Authored in Blender, played in the client.
+* Logo: “Rich Integrity” with pill-shaped I’s. Animated in Blender as capsules opening into letters. Used on the Steam library capsule.
+7.2 Budgets
+Asset
+	Triangles
+	Texture
+	Hero character
+	15,000–25,000
+	2K body, 1K face
+	Enemy
+	4,000–10,000
+	1K
+	Kit module
+	500–4,000
+	1K trim sheet
+	Boss
+	up to 30,000
+	2K
+	VFX card
+	2 triangles
+	512 sprite sheet
+	Target is 60 FPS at 1080p on a mid-range Steam PC. Steam Deck aims for a stable 30–40 on the reduced preset. Particles are capped. No dynamic GI.
+7.3 Music and voice
+* Forest: somber strings. Pond: flute. Grasslands: horns. Castle: organ. Combat: a 2-minute urgent loop. Game over: piano.
+* SFX: gunshot, sword hum, glove thud, region beds, pill rattle, capsule pop.
+* Voice is sparse. Warden on game over and on success. Walter is a cough. The Lord laughs on the fail screen. No full VO cast in this revision.
+8. Narrative
+* Forest: fear for Walter, first party friction.
+* Pond: Warden talks. Esmeralda’s shrine names the Lord without explaining him.
+* Grasslands: resolve. Pusher S’s boyfriend is a human detail, not a quest.
+* Castle: the lab gives the Lord a motive. Then the fight. Then the delivery or the death.
+Cutscenes are 10–15 beats, about 30 seconds each, played as Blender-exported camera glTFs or as in-client staging. Required beats: intro cough and vow, game-over scream, success delivery. Dialogue stays data, not strings baked into scripts. Warden references the watch and Selena. Pusher S teases. Trippy Toppy does not speak; gestures only.
+9. Technical requirements
+9.1 Repo shape
+* blender/ — .blend sources, export presets, bpy helpers.
+* assets/gltf/ — exported characters, kits, VFX.
+* client/ — TypeScript game: regions, combat, timer, UI, save.
+* data/ — skills, enemy curves, jokes, dialogue.
+* steam/ — Steamworks app id, achievements, cloud paths, depot scripts.
+Grok Build may edit any of these. Blender edits go through MCP or a reviewed bpy script. Free-form code in Blender is inspected before it runs on a scene that already has approved meshes.
+9.2 Save and checkpoints
+Checkpoints at each region entrance. Items, levels, and timer remaining persist. Local save plus Steam Cloud. Retry from game over uses the last checkpoint, not a fresh file.
+9.3 Steam page
+* One app. Windows depot first.
+* Achievements: region cleared, fishing once, Lord defeated, timer success, timer failure, level 50.
+* Library capsule uses the pill-I logo render from Blender.
+* Controller support advertised as Steam Input, including Deck. Not as a PlayStation or Xbox exclusive layout.
+* No console SKUs, no age-rating porting plan beyond what Steam requires for a 13+ story RPG.
+9.4 Performance risks
+* Eight combatants on screen: keep skinned meshes under the budget and do not spawn clone VFX as full characters if a card will do.
+* Pond reflections: one plane. If it costs frames, fall back to a baked mirror.
+* Castle modules: merge static kits. Do not ship one mesh per brick.
+* Timer particles: a fixed pool. Intensity is opacity and rate, not more emitters.
+10. Scope, risks, milestones
+10.1 Scope
+Indie, about 5 hours, one difficulty, no multiplayer, no photo mode, no New Game Plus in the first Steam build. Polish budget goes to combat readability, the timer, and four distinct region kits.
+10.2 Risks
+* Browser memory versus region fantasy. Mitigate with cells and impostors. Do not promise a seamless 1.5 km grassland mesh.
+* Lord at 70 versus party at 50. Mitigate with a balance sheet before the store page, not after.
+* Blender MCP executing generated bpy. Mitigate with scene inspect first and a backup .blend before batch edits.
+* Steam Input glyph mismatch. Mitigate by authoring actions, not button art, from week one.
+10.3 Milestones
+When
+	Done when
+	Week 2
+	Grok Build combat prototype in the browser. QTE chain works. Forest trail greybox exported from Blender.
+	Week 5
+	Three hero glTFs in the client. Pond cell playable. Timer pauses in menus.
+	Week 8
+	All four regions, game-over jokes, Lord fight, local save.
+	Week 10
+	Steam depot on a private branch. Cloud save. Capsule art. Input glyphs verified on a controller.
+	11. Out of scope
+* Unreal Engine 5, Blueprints, C++, Lumen, Nanite, Niagara, UMG.
+* PlayStation, Xbox, and Nintendo Switch builds, certification, and platform UI.
+* A second engine port “later” inside this revision. If native performance forces a move, that is a new revision, not a hidden task.
+* Full voice cast, photo mode, multiplayer, and New Game Plus.
+Revision B is the build plan: Grok Build, Blender in the browser, Steam.
+Revision B  ·  Design document  ·  Page

@@ -1,0 +1,1 @@
+- Animation strategy for RI humanoids: prefer Mixamo retarget (or video-to-mocap + Blender cleanup) over pure generative AI for gun/sword/boxing clips due to anatomy and physics limits. Existing Warden (pistol) and Pusher S (sword) Mixamo sets follow this. [2026-10-27]

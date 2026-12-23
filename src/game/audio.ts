@@ -1,0 +1,342 @@
+import { assetUrl } from "./assets.ts";
+
+let ctx: AudioContext | null = null;
+let bed: OscillatorNode | null = null;
+let bedGain: GainNode | null = null;
+let filter: BiquadFilterNode | null = null;
+let musicMaster: GainNode | null = null;
+let ambienceMaster: GainNode | null = null;
+let sfxGain: GainNode | null = null;
+let muted = false;
+let desiredBed = "title";
+
+const AUDIO_V = 1;
+
+export type BlipKind = "shot" | "slash" | "thud" | "hurt" | "heal" | "ui" | "crack" | "miss";
+
+const TONES: Record<string, { f: number; type: OscillatorType }> = {
+  forest: { f: 110, type: "triangle" },
+  pond: { f: 246, type: "sine" },
+  grass: { f: 164, type: "triangle" },
+  castle: { f: 82, type: "sawtooth" },
+  combat: { f: 98, type: "square" },
+  title: { f: 130, type: "triangle" },
+  dead: { f: 73, type: "sine" },
+};
+
+/** File music keyed like TONES. `dead` stays on the synth bed. Success is the fanfare sting, not a loop. */
+const MUSIC: Record<string, { url: string; loop: boolean } | null> = {
+  forest: { url: fileUrl("Mistwood", true), loop: true },
+  pond: { url: fileUrl("Pond Shrine", true), loop: true },
+  grass: { url: fileUrl("Grasslands", true), loop: true },
+  castle: { url: fileUrl("Castle", true), loop: true },
+  combat: { url: fileUrl("Spore Imp Battle", true), loop: true },
+  title: { url: fileUrl("Rich Integrity Main Theme", true), loop: true },
+  dead: null,
+  success: { url: fileUrl("Victory Fanfare"), loop: false },
+};
+
+/** Looping beds. Short accents (wolf howl) are scheduled, not machine-gun looped. */
+const AMBIENCE: Record<string, string[]> = {
+  forest: ["Mistwood Fog Drift", "Forest Birds Mistwood"],
+  pond: ["Pond Water Ripple"],
+  grass: ["Grasslands Birds Dawn"],
+  castle: ["Torch Flames Crackle", "Castle Rain Storm", "Lava Flow Rumble", "Dungeon Drip Water"],
+};
+
+const AMBIENCE_GAIN: Record<string, number> = {
+  "Mistwood Fog Drift": 0.16,
+  "Forest Birds Mistwood": 0.11,
+  "Pond Water Ripple": 0.18,
+  "Grasslands Birds Dawn": 0.14,
+  "Torch Flames Crackle": 0.13,
+  "Castle Rain Storm": 0.09,
+  "Lava Flow Rumble": 0.07,
+  "Dungeon Drip Water": 0.06,
+};
+
+function fileUrl(name: string, music = false) {
+  const path = music ? `/audio/music/${encodeURIComponent(name)}.mp3` : `/audio/${encodeURIComponent(name)}.mp3`;
+  return assetUrl(`${path}?v=${AUDIO_V}`);
+}
+
+const pending = new Map<string, Promise<AudioBuffer | null>>();
+const ready = new Map<string, AudioBuffer>();
+
+function loadBuffer(url: string): Promise<AudioBuffer | null> {
+  const hit = ready.get(url);
+  if (hit) return Promise.resolve(hit);
+  let job = pending.get(url);
+  if (!job) {
+    job = fetch(url)
+      .then((res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        return res.arrayBuffer();
+      })
+      .then((raw) => {
+        if (!ctx) return null;
+        return ctx.decodeAudioData(raw.slice(0));
+      })
+      .then((buf) => {
+        if (!buf) return null;
+        ready.set(url, buf);
+        return buf;
+      })
+      .catch(() => null);
+    pending.set(url, job);
+  }
+  return job;
+}
+
+type Voice = { src: AudioBufferSourceNode; gain: GainNode; url: string };
+
+let musicVoice: Voice | null = null;
+let musicGen = 0;
+let ambienceVoices: Voice[] = [];
+let ambienceKey = "";
+let howlTimer = 0;
+
+function fadeOut(voice: Voice, seconds = 0.45) {
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  try {
+    voice.gain.gain.cancelScheduledValues(now);
+    voice.gain.gain.setValueAtTime(Math.max(1e-4, voice.gain.gain.value), now);
+    voice.gain.gain.linearRampToValueAtTime(1e-4, now + seconds);
+    voice.src.stop(now + seconds + 0.02);
+  } catch {
+    /* already stopped */
+  }
+}
+
+function playMusicFile(url: string, loop = true) {
+  if (!ctx || !musicMaster) return;
+  if (musicVoice && musicVoice.url === url) return;
+  const gen = ++musicGen;
+  const previous = musicVoice;
+  musicVoice = null;
+  if (previous) fadeOut(previous, 0.5);
+  loadBuffer(url).then((buf) => {
+    if (!buf || !ctx || !musicMaster || gen !== musicGen) {
+      if (gen === musicGen) raiseBed(desiredBed);
+      return;
+    }
+    const now = ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(1e-4, now);
+    gain.gain.linearRampToValueAtTime(loop ? 0.34 : 0.5, now + 0.5);
+    gain.connect(musicMaster);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = loop;
+    src.connect(gain);
+    src.start(now);
+    const voice = { src, gain, url };
+    musicVoice = voice;
+    if (!loop) {
+      src.onended = () => {
+        if (musicVoice !== voice) return;
+        musicVoice = null;
+      };
+    }
+    duckBed();
+  });
+}
+
+function stopMusicFile() {
+  musicGen += 1;
+  if (!musicVoice) return;
+  fadeOut(musicVoice, 0.4);
+  musicVoice = null;
+}
+
+function duckBed() {
+  if (!ctx || !bedGain || muted) return;
+  bedGain.gain.setTargetAtTime(1e-4, ctx.currentTime, 0.25);
+}
+
+function raiseBed(kind: string) {
+  if (!ctx || !bedGain || muted) return;
+  bedGain.gain.setTargetAtTime(kind === "title" ? 0.012 : 0.02, ctx.currentTime, 0.2);
+}
+
+function stopAmbience() {
+  ambienceKey = "";
+  if (howlTimer) {
+    window.clearInterval(howlTimer);
+    howlTimer = 0;
+  }
+  for (const voice of ambienceVoices) fadeOut(voice, 0.45);
+  ambienceVoices = [];
+}
+
+function syncAmbience(kind: string) {
+  const names = AMBIENCE[kind] ?? [];
+  const key = names.join("|");
+  if (key === ambienceKey) return;
+  stopAmbience();
+  ambienceKey = key;
+  if (!names.length || !ctx || !ambienceMaster) return;
+  const audio = ctx;
+  const master = ambienceMaster;
+  for (const name of names) {
+    const url = fileUrl(name);
+    loadBuffer(url).then((buf) => {
+      if (!buf || ambienceKey !== key) return;
+      const now = audio.currentTime;
+      const gain = audio.createGain();
+      const level = AMBIENCE_GAIN[name] ?? 0.1;
+      gain.gain.setValueAtTime(1e-4, now);
+      gain.gain.linearRampToValueAtTime(level, now + 0.6);
+      gain.connect(master);
+      const src = audio.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.connect(gain);
+      src.start(now);
+      ambienceVoices.push({ src, gain, url });
+    });
+  }
+  if (kind === "grass") {
+    howlTimer = window.setInterval(() => {
+      if (desiredBed === "grass") playSfx("Wolf Howl Grasslands", undefined, 0.28);
+    }, 24000);
+  }
+}
+
+function applyBed(kind: string) {
+  if (!ctx || !bed || !bedGain || !filter) return;
+  const tone = TONES[kind] ?? TONES.forest;
+  bed.type = tone.type;
+  bed.frequency.setTargetAtTime(tone.f, ctx.currentTime, 0.4);
+  filter.frequency.setTargetAtTime(kind === "castle" ? 500 : 1400, ctx.currentTime, 0.4);
+  const track = MUSIC[kind] ?? null;
+  if (track) {
+    duckBed();
+    playMusicFile(track.url, track.loop);
+  } else {
+    stopMusicFile();
+    raiseBed(kind);
+  }
+  if (kind === "forest" || kind === "pond" || kind === "grass" || kind === "castle") syncAmbience(kind);
+  else stopAmbience();
+}
+
+export function unlockAudio() {
+  if (!ctx) {
+    const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    ctx = new AC();
+    bedGain = ctx.createGain();
+    bedGain.gain.value = 1e-4;
+    filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 900;
+    bed = ctx.createOscillator();
+    bed.type = "triangle";
+    bed.frequency.value = 110;
+    bed.connect(filter);
+    filter.connect(bedGain);
+    bedGain.connect(ctx.destination);
+    bed.start();
+    musicMaster = ctx.createGain();
+    musicMaster.gain.value = 1;
+    musicMaster.connect(ctx.destination);
+    ambienceMaster = ctx.createGain();
+    ambienceMaster.gain.value = 1;
+    ambienceMaster.connect(ctx.destination);
+    sfxGain = ctx.createGain();
+    sfxGain.gain.value = muted ? 1e-4 : 0.62;
+    sfxGain.connect(ctx.destination);
+  }
+  if (ctx.state === "suspended") void ctx.resume();
+  if (!muted) applyBed(desiredBed);
+}
+
+export function setMuted(next: boolean) {
+  muted = next;
+  if (!ctx || !bedGain || !musicMaster || !ambienceMaster || !sfxGain) return;
+  const t = ctx.currentTime;
+  if (next) {
+    bedGain.gain.setTargetAtTime(1e-4, t, 0.1);
+    musicMaster.gain.setTargetAtTime(1e-4, t, 0.1);
+    ambienceMaster.gain.setTargetAtTime(1e-4, t, 0.1);
+    sfxGain.gain.setTargetAtTime(1e-4, t, 0.04);
+    return;
+  }
+  applyBed(desiredBed);
+  sfxGain.gain.setTargetAtTime(0.62, t, 0.05);
+  musicMaster.gain.setTargetAtTime(1, t, 0.1);
+  ambienceMaster.gain.setTargetAtTime(1, t, 0.1);
+}
+
+export function isMuted() {
+  return muted;
+}
+
+export function setBed(kind: string) {
+  desiredBed = kind;
+  if (!ctx || !bed || !bedGain || !filter || muted) return;
+  applyBed(kind);
+}
+
+let liveSfx = 0;
+
+export function playSfx(name: string, fallback?: BlipKind, gain = 0.66, rate = 1) {
+  if (muted) return;
+  if (!ctx || !sfxGain) return;
+  const url = fileUrl(name);
+  const cached = ready.get(url);
+  if (cached) {
+    spit(cached, gain, rate);
+    return;
+  }
+  if (fallback) blip(fallback);
+  const audio = ctx;
+  loadBuffer(url).then((buf) => {
+    if (!buf || muted || audio !== ctx) return;
+    spit(buf, gain, rate);
+  });
+}
+
+function spit(buf: AudioBuffer, gain: number, rate = 1) {
+  if (!ctx || !sfxGain || muted || liveSfx > 12) return;
+  liveSfx += 1;
+  const src = ctx.createBufferSource();
+  const g = ctx.createGain();
+  src.buffer = buf;
+  src.playbackRate.value = rate;
+  g.gain.value = gain;
+  src.connect(g);
+  g.connect(sfxGain);
+  src.onended = () => {
+    liveSfx = Math.max(0, liveSfx - 1);
+  };
+  src.start();
+}
+
+function blip(kind: BlipKind) {
+  if (!ctx || muted) return;
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  const now = ctx.currentTime;
+  const table: Record<BlipKind, [number, number, OscillatorType]> = {
+    shot: [520, 0.07, "square"],
+    slash: [340, 0.09, "sawtooth"],
+    thud: [120, 0.1, "triangle"],
+    hurt: [180, 0.12, "square"],
+    heal: [480, 0.14, "sine"],
+    ui: [660, 0.04, "sine"],
+    crack: [240, 0.16, "triangle"],
+    miss: [200, 0.05, "sine"],
+  };
+  const [f, dur, type] = table[kind];
+  o.type = type;
+  o.frequency.setValueAtTime(f, now);
+  o.frequency.exponentialRampToValueAtTime(Math.max(40, f * 0.45), now + dur);
+  g.gain.setValueAtTime(0.05, now);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+  o.connect(g);
+  g.connect(ctx.destination);
+  o.start(now);
+  o.stop(now + dur + 0.02);
+}

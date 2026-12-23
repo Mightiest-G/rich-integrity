@@ -1,0 +1,160 @@
+@import "tailwindcss" source("../src");
+
+@theme {
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --font-sans: "Outfit", system-ui, sans-serif;
+  --color-ink: #100e0c;
+  --color-paper: #f3ead7;
+  --color-muted: #a89880;
+  --color-line: #3c342c;
+  --color-vigor: #e6c15a;
+  --color-divine: #e07a3d;
+  --color-good: #2f9e6b;
+  --color-danger: #c44536;
+  --color-forest: #1f8a4c;
+  --color-pond: #2f8fd0;
+  --color-grass: #d7a441;
+  --color-castle: #8d6ad8;
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+    background: var(--color-ink);
+    color: var(--color-paper);
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  #root {
+    height: 100%;
+  }
+}
+
+[data-region="forest"] { --leak: var(--color-forest); }
+[data-region="pond"] { --leak: var(--color-pond); }
+[data-region="grass"] { --leak: var(--color-grass); }
+[data-region="castle"] { --leak: var(--color-castle); }
+
+.leak-text { color: var(--leak); }
+.leak-bg { background: var(--color-ink); color: var(--leak); }
+.leak-fill { background: var(--leak); }
+.leak-ring { box-shadow: inset 0 0 0 2px var(--leak); }
+
+.capsule {
+  position: relative;
+  width: 4.6rem;
+  height: 1.85rem;
+  border-radius: 999px;
+  background:
+    linear-gradient(90deg, #f7f1e4 0 46%, transparent 46% 54%, #f7f1e4 54% 100%);
+  box-shadow:
+    inset 0 0 0 2px #f3ead7,
+    0 8px 24px color-mix(in oklab, var(--leak) 35%, transparent);
+  overflow: hidden;
+}
+.capsule::before {
+  content: "";
+  position: absolute;
+  left: 46%;
+  top: 0;
+  bottom: 0;
+  width: 8%;
+  background: var(--leak);
+}
+.cracks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.cracks path {
+  fill: none;
+  stroke: var(--leak);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+.drip {
+  position: absolute;
+  left: 42%;
+  top: 78%;
+  width: 0.35rem;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: var(--leak);
+  opacity: 0;
+}
+[data-stage="1"] .drip { opacity: 0.35; }
+[data-stage="2"] .drip { opacity: 0.6; animation: drip 1.6s ease-in infinite; }
+[data-stage="3"] .drip { opacity: 0.8; animation: drip 1.1s ease-in infinite; }
+[data-stage="4"] .drip { opacity: 1; animation: drip 0.7s ease-in infinite; }
+
+@keyframes drip {
+  0% { transform: translateY(0); opacity: 0.2; }
+  70% { opacity: 1; }
+  100% { transform: translateY(0.7rem); opacity: 0; }
+}
+
+@keyframes rise {
+  from { transform: translateY(6px); opacity: 0; }
+  to { transform: translateY(-10px); opacity: 1; }
+}
+.float-in { animation: rise 0.35s ease-out both; }
+
+.bar {
+  height: 0.45rem;
+  border-radius: 999px;
+  background: #241f1b;
+  overflow: hidden;
+}
+.bar > span { display: block; height: 100%; border-radius: inherit; }
+.bar.vigor > span { background: var(--color-vigor); }
+.bar.divine > span {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--color-divine),
+    var(--color-divine) 4px,
+    #a85a28 4px,
+    #a85a28 7px
+  );
+}
+
+.contrast .bar { box-shadow: inset 0 0 0 1px var(--color-paper); }
+.contrast .capsule { box-shadow: inset 0 0 0 2px var(--color-paper); }
+
+@media (prefers-reduced-motion: reduce) {
+  .drip { animation: none !important; }
+  .float-in { animation: none; }
+}
+
+.stick {
+  width: 7.5rem;
+  height: 7.5rem;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--color-ink) 55%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--color-paper) 35%, transparent);
+  touch-action: none;
+}
+.nub {
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 999px;
+  background: var(--color-paper);
+}
+
+/* Display serif: render real glyphs only (suspected cause). The old font link served just the
+   560/680 instances while text asked for 400, so browsers synthesized/matched
+   faces and contextual alternates/ligatures mangled "th"/"st" pairs
+   ("faher", "interesring"). Load the full weight range, use a real weight,
+   and turn off ligatures, contextual alternates, and synthesis. */
+.font-display {
+  font-weight: 560;
+  font-synthesis: none;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "clig" 0, "dlig" 0, "calt" 0;
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
+}

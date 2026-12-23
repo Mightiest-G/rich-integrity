@@ -1,0 +1,1933 @@
+import { create } from "zustand";
+import { playSfx, setMuted } from "./audio.ts";
+import {
+  blocked,
+  EMPTY_FLAGS,
+  ENCOUNTERS,
+  HERO_ORDER,
+  JOKES,
+  LAB_TALK,
+  ORDER,
+  SKILLS,
+  skillsFor,
+  SPOTS,
+  TALKS,
+} from "./data.ts";
+import { arenaPoint, clearSimTimers, comboRun, COMBO_TURN_MS, emitComboContact, playAct, PUSHER_COMBO, PUSHER_COMBO_AT, PUSHER_COMBO_MS, resetSim, sim, simAfter } from "./sim.ts";
+import { createHold, REGROUP_HOLD_MS, RING, type HoldSource } from "./controls.ts";
+import {
+  hasAnySave,
+  isSlot,
+  listSaves,
+  migrateLegacy,
+  newestSave,
+  readAt,
+  writeAuto,
+  writeSlot,
+  type Save,
+  type SaveRows,
+  type SaveWhere,
+} from "./saves.ts";
+import {
+  enemyBuild,
+  heroFighter,
+  heroStats,
+  spellCost,
+  strike,
+  tickBuffs,
+  xpToNext,
+} from "./stats.ts";
+import type {
+  Dose,
+  Fighter,
+  Flags,
+  FloatText,
+  HeroId,
+  HeroState,
+  Items,
+  Phase,
+  RegionId,
+  TalkLine,
+} from "./types.ts";
+
+const TRIAL_MS = 20 * 60 * 1000;
+const FULL_MS = 300 * 60 * 1000;
+
+function click() {
+  playSfx("Lever Pull Clunk", "ui", 0.42);
+}
+
+function foeDown(target: Fighter) {
+  if (target.side !== "enemy" || target.vigor > 0 || target.boss) return;
+  const k = target.kind;
+  if (k === "imp" || k === "spore") playSfx(Math.random() < 0.55 ? "Spore Imp Death Pop" : "Spore Imp Scream");
+  else if (k === "knight") playSfx("Skeleton Bone Break");
+  else if (k === "specter" || k === "minion") playSfx("Ghost Moan");
+  else playSfx("Monster Growl");
+}
+
+/** One attack clip per foe. None of these is that foe's death sound, a boss-phase cue, or an explore-spot clip. */
+const FOE_ATTACK: Record<string, string> = {
+  imp: "Spore Imp Squeak",
+  spore: "Spider Crawl",
+  frog: "Lava Bubble",
+  sprite: "Bat Wings Flutter",
+  wolf: "Mountain Wind Howl",
+  knight: "Knight Sword Draw",
+  specter: "Zombie Growl Castle",
+  minion: "Wind Castle Halls",
+  "fungal-beast": "Earthquake Rumble",
+  "wind-spirit": "Dragon Wing Flap",
+  lord: "Thunder Castle",
+};
+/** Party member hits 0 vigor. Not Defeat Stinger (that is the wipe). */
+const PARTY_DOWN = "Armor Clank Walk";
+/** Slash1-5 of Pusher's Attack, same Katana Slash file at a different rate each cut. */
+const PUSHER_SLASH_RATE = [0.8, 0.96, 1.12, 1.28, 0.68];
+
+function spellCue(id: string) {
+  const name: Record<string, string> = {
+    waltz: "Magic Cast Chime",
+    dad: "Warden Shotgun Blast",
+    scourge: "Fireball Cast",
+    barrage: "Warden Pistol Shot",
+    pierce: "Warden Pistol Shot",
+    wrath: "Lightning Bolt Zap",
+    half: "Katana Slash",
+    charger: "Katana Unsheathe",
+    surge: "Katana Sheathe",
+    elemental: "Magic Cast Chime",
+    dance: "Pusher Katana Combo",
+    fury: "Pusher Katana Combo",
+    trouble: "Thunder Hammer Slam",
+    tonic: "Healing Spell Chime",
+    fortify: "Shield Block",
+    ant: "Magic Cast Chime",
+    pound: "Thunder Hammer Slam",
+    shield: "Shield Block",
+  };
+  const clip = name[id];
+  if (clip) playSfx(clip, id === "tonic" ? "heal" : "ui");
+}
+
+export type GameStore = {
+  phase: Phase;
+  pausedFrom: Phase;
+  region: RegionId;
+  dose: Dose;
+  durationMs: number;
+  remainingMs: number;
+  party: Record<HeroId, HeroState>;
+  items: Items;
+  flags: Flags;
+  defeated: string[];
+  marks: string[];
+  contrast: boolean;
+  muted: boolean;
+  talk: TalkLine[];
+  talkIndex: number;
+  afterTalk: "explore" | "success" | null;
+  toast: string | null;
+  fighters: Fighter[];
+  queue: string[];
+  encounterId: string | null;
+  targetId: string | null;
+  spellOpen: boolean;
+  chain: number;
+  log: string[];
+  floats: FloatText[];
+  qteDigit: number;
+  /** bumps for every new prompt; the UI reports it back via qteShown() */
+  qteSeq: number;
+  qteShown: (seq: number) => void;
+  /** short post-fight summary */
+  victory: { xp: number; items: string[]; levels: string[]; foes: string } | null;
+  dismissVictory: () => void;
+  field: { id: string; step: number; steps: number; digit: number } | null;
+  shield: number;
+  shieldTurns: number;
+  lordTurns: number;
+  summoned: boolean;
+  escalated: boolean;
+  failReason: "wipe" | "timer";
+  joke: string;
+  crackSeen: number;
+  hasSave: boolean;
+  /** save/load screen: opened from Title (load only) or from Halted (save + load) */
+  saveMenu: "title" | "halted" | null;
+  saveSel: number;
+  saveConfirm: number | null;
+  saves: SaveRows;
+  openSaveLoad: (from: "title" | "halted") => void;
+  closeSaveLoad: () => void;
+  selectSlot: (slot: number) => void;
+  requestSave: (slot: number) => void;
+  confirmOverwrite: () => void;
+  cancelSaveConfirm: () => void;
+  loadFrom: (where: SaveWhere) => void;
+  /** battle ring focus (pad), 0-4 clockwise from Abuse Now */
+  ringFocus: number;
+  setRingFocus: (i: number) => void;
+  spellFocus: number;
+  moveSpellFocus: (dir: 1 | -1) => void;
+  castFocusedSpell: () => void;
+  cycleTarget: (dir: 1 | -1) => void;
+  /** Regroup 0.5 s hold in progress (key, pad or touch) */
+  regroupHold: HoldSource | null;
+  holdRegroupStart: (src: HoldSource) => void;
+  holdRegroupEnd: (src: HoldSource) => void;
+  boot: () => void;
+  start: (dose: Dose) => void;
+  continueSave: () => void;
+  interact: () => void;
+  fire: () => void;
+  advanceTalk: () => void;
+  togglePause: () => void;
+  toggleContrast: () => void;
+  toggleMute: () => void;
+  manualSave: (slot: number) => void;
+  toTitle: () => void;
+  retry: () => void;
+  abuse: () => void;
+  openSpells: () => void;
+  closeSpells: () => void;
+  cast: (skillId: string) => void;
+  cover: () => void;
+  skip: () => void;
+  flee: () => void;
+  usePotion: () => void;
+  useAntidote: () => void;
+  pickTarget: (id: string) => void;
+  answerQte: (digit: number) => void;
+  tick: (dt: number) => void;
+};
+
+let floatSeq = 1;
+let qteSeq = 0;
+/** fighters who have had their turn this round (see markActed) */
+const acted = new Set<string>();
+/** Reaction window, counted from when the prompt is visible (GDD says 0.8s;
+ *  widened for readability, playtest found 0.8s unreachable). */
+export const QTE_MS = 1400;
+const QTE_FRAMES = 12;
+
+const TRIPPY_SKILL_MOVES: Record<string, [string, number]> = {
+  trouble: ["Punch2", 1050],
+  pound: ["Pound", 950],
+  ant: ["GlowPunch", 900],
+};
+let timers: number[] = [];
+let kickoffTurn = () => {};
+/** finishes a held player turn (Pusher's combo) if a pause cancelled its timer */
+let holdDone: (() => void) | null = null;
+
+function later(fn: () => void, ms: number) {
+  const id = window.setTimeout(() => {
+    timers = timers.filter((t) => t !== id);
+    fn();
+  }, ms);
+  timers.push(id);
+}
+
+// UI-only timers (toast/float expiry, QTE fallback) that combat's
+// clearTimers() must not cancel; cancelling them left toasts and damage
+// numbers on screen forever.
+function uiLater(fn: () => void, ms: number) {
+  window.setTimeout(fn, ms);
+}
+
+function clearTimers() {
+  timers.forEach((t) => window.clearTimeout(t));
+  timers = [];
+  clearSimTimers();
+}
+
+function freshParty(flags: Flags): Record<HeroId, HeroState> {
+  const party = {} as Record<HeroId, HeroState>;
+  for (const id of HERO_ORDER) {
+    const s = heroStats(id, 5, flags);
+    party[id] = { level: 5, xp: 0, vigor: s.vigorMax, div: s.divMax };
+  }
+  return party;
+}
+
+function crackOf(remaining: number, duration: number) {
+  const p = remaining / Math.max(1, duration);
+  if (p <= 0.1) return 4;
+  if (p <= 0.25) return 3;
+  if (p <= 0.5) return 2;
+  if (p <= 0.75) return 1;
+  return 0;
+}
+
+let preciseRemaining: number | null = null;
+
+export const useGame = create<GameStore>((set, get) => {
+  function snapshot(pos = true): Save {
+    const s = get();
+    return {
+      v: 1,
+      region: s.region,
+      party: s.party,
+      items: s.items,
+      flags: s.flags,
+      defeated: s.defeated,
+      marks: s.marks,
+      remainingMs: s.remainingMs,
+      durationMs: s.durationMs,
+      dose: s.dose,
+      x: pos ? sim.x : 0,
+      z: pos ? sim.z : 11,
+      yaw: pos ? sim.yaw : 0,
+      contrast: s.contrast,
+    };
+  }
+
+  // System checkpoints (start(), after the Lord) write only the autosave row.
+  function checkpoint(atEntrance = false) {
+    const save = snapshot(!atEntrance);
+    if (atEntrance) {
+      save.x = 0;
+      save.z = 11;
+      save.yaw = 0;
+    }
+    writeAuto(save);
+    set({ hasSave: true, saves: listSaves() });
+  }
+
+  const regroupHold = createHold({
+    ms: REGROUP_HOLD_MS,
+    schedule: (fn, ms) => window.setTimeout(fn, ms),
+    clear: (h) => window.clearTimeout(h as number),
+    onChange: (src) => set({ regroupHold: src }),
+    fire: () => {
+      const s = get();
+      if (s.phase === "choose" && !s.spellOpen && !s.saveMenu) s.flee();
+    },
+  });
+
+  /** The Spells list for whoever's turn it is (same list and order as the Spells panel). */
+  function spellList(s: GameStore) {
+    const me = s.fighters.find((f) => f.id === s.queue[0]);
+    if (!me || me.side !== "party") return [];
+    return skillsFor(me.kind as HeroId, me.level, false);
+  }
+
+  function applySave(save: Save) {
+    resetSim(save.x, save.z, save.yaw);
+    set({
+      phase: "explore",
+      region: save.region,
+      party: save.party,
+      items: save.items,
+      flags: { ...EMPTY_FLAGS, ...save.flags },
+      defeated: save.defeated,
+      marks: save.marks,
+      remainingMs: save.remainingMs,
+      durationMs: save.durationMs,
+      dose: save.dose,
+      contrast: save.contrast,
+      talk: [],
+      toast: "Checkpoint.",
+      fighters: [],
+      queue: [],
+      hasSave: true,
+    });
+  }
+
+  function say(lines: TalkLine[], after: "explore" | "success" = "explore") {
+    set({ phase: "talk", talk: lines, talkIndex: 0, afterTalk: after });
+  }
+
+  function pushLog(text: string) {
+    set((s) => ({ log: [...s.log, text].slice(-5) }));
+  }
+
+  function float(text: string, tone: FloatText["tone"], target?: string) {
+    const id = floatSeq++;
+    set((s) => ({ floats: [...s.floats, { id, text, tone, target }].slice(-4) }));
+    uiLater(() => set((s) => ({ floats: s.floats.filter((f) => f.id !== id) })), 1100);
+  }
+
+  function note(text: string) {
+    set({ toast: text });
+  }
+
+  function living(fs: Fighter[], side?: Fighter["side"]) {
+    return fs.filter((f) => f.vigor > 0 && (!side || f.side === side));
+  }
+
+  function current(s = get()): Fighter | undefined {
+    return s.fighters.find((f) => f.id === s.queue[0]);
+  }
+
+  function patchFighters(mut: (fs: Fighter[], s: GameStore) => void, extra?: Partial<GameStore>) {
+    const s = get();
+    const fs = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
+    const draft = { ...s, fighters: fs, ...extra };
+    mut(fs, draft);
+    set({ ...extra, fighters: fs, shield: draft.shield, shieldTurns: draft.shieldTurns, summoned: draft.summoned, escalated: draft.escalated, lordTurns: draft.lordTurns, chain: draft.chain, queue: draft.queue, targetId: draft.targetId, log: draft.log });
+  }
+
+  function syncQueue(fs: Fighter[], queue: string[]) {
+    const alive = new Set(living(fs).map((f) => f.id));
+    const next = queue.filter((id) => alive.has(id));
+    for (const f of living(fs)) if (!next.includes(f.id)) next.push(f.id);
+    return next;
+  }
+
+  function copyBack(fs: Fighter[]) {
+    const party = { ...get().party };
+    for (const id of HERO_ORDER) {
+      const f = fs.find((x) => x.id === id);
+      if (!f) continue;
+      party[id] = { ...party[id], vigor: Math.max(0, f.vigor), div: Math.max(0, f.div) };
+    }
+    return party;
+  }
+
+  function grantXp(amount: number): string[] {
+    const flags = get().flags;
+    const party = { ...get().party };
+    const notes: string[] = [];
+    for (const id of HERO_ORDER) {
+      let hero = { ...party[id] };
+      hero.xp += amount;
+      let guard = 0;
+      while (hero.xp >= xpToNext(hero.level) && hero.level < 50 && guard++ < 8) {
+        hero.xp -= xpToNext(hero.level);
+        const before = heroStats(id, hero.level, flags);
+        hero.level += 1;
+        const after = heroStats(id, hero.level, flags);
+        hero.vigor = Math.min(after.vigorMax, hero.vigor + (after.vigorMax - before.vigorMax));
+        hero.div = Math.min(after.divMax, hero.div + (after.divMax - before.divMax));
+        notes.push(`${id === "warden" ? "Warden" : id === "pusher" ? "Pusher S" : "Trippy"} reaches level ${hero.level}.`);
+      }
+      party[id] = hero;
+    }
+    const marks = new Set(get().marks);
+    if (HERO_ORDER.some((id) => party[id].level >= 50)) marks.add("Level 50");
+    set({ party, marks: [...marks] });
+    if (notes.length) playSfx("Level Up Chime");
+    return notes;
+  }
+
+  function endFight(win: boolean) {
+    clearTimers();
+    const s = get();
+    if (!win) {
+      playSfx("Defeat Stinger");
+      set({
+        phase: "gameover",
+        failReason: "wipe",
+        joke: JOKES[s.region],
+        party: copyBack(s.fighters),
+      });
+      return;
+    }
+    const xp = s.fighters
+      .filter((f) => f.side === "enemy")
+      .reduce((sum, f) => sum + 10 + f.level * 8 + (f.boss ? 100 : f.mini ? 50 : 0), 0);
+    const party = copyBack(s.fighters);
+    const defeated = s.encounterId && !s.defeated.includes(s.encounterId) ? [...s.defeated, s.encounterId] : s.defeated;
+    const marks = new Set(s.marks);
+    sim.safeUntil = performance.now() + 1400;
+    sim.z = Math.min(12, sim.z + 2.6);
+    sim.snap = true;
+    if (s.encounterId === "c-lord") {
+      marks.add("Lord defeated");
+      marks.add("Dose delivered");
+      playSfx("Boss Defeat Fanfare");
+      playSfx("Boss Roar Castle");
+      set({ party, defeated, marks: [...marks], phase: "success", fighters: [], queue: [] });
+      grantXp(xp);
+      say(
+        [
+          { speaker: "Warden", text: "Dad, I got the medicine!" },
+          { speaker: "Walter", text: "The cough catches, then gives way to a deeper breath. The watch keeps a kinder time." },
+        ],
+        "success",
+      );
+      checkpoint(false);
+      return;
+    }
+    // drops: GDD 5.1 fungal beast -> antidote herb; 5.3 wind spirit -> castle map
+    const items = { ...s.items };
+    const got: string[] = [];
+    if (s.encounterId === "f-beast") {
+      items.antidote += 1;
+      got.push("Antidote herb");
+    } else if (s.encounterId === "g-spirit") {
+      got.push("Castle map");
+    }
+    if (Math.random() < 0.35 || s.fighters.some((f) => f.side === "enemy" && f.mini)) {
+      items.potion += 1;
+      got.push("Potion");
+    }
+    const foes = s.fighters.filter((f) => f.side === "enemy").map((f) => f.name);
+    set({
+      party,
+      defeated,
+      marks: [...marks],
+      items,
+      phase: "explore",
+      fighters: [],
+      queue: [],
+      spellOpen: false,
+      encounterId: null,
+      floats: [],
+    });
+    const levels = grantXp(xp);
+    // shown (and timed) by the Victory card once the party is back in explore
+    playSfx("Victory Fanfare");
+    set({ victory: { xp, items: got, levels, foes: [...new Set(foes)].join(", ") } });
+  }
+
+  function checkEnd(): boolean {
+    const fs = get().fighters;
+    if (!living(fs, "party").length) {
+      endFight(false);
+      return true;
+    }
+    if (!living(fs, "enemy").length) {
+      endFight(true);
+      return true;
+    }
+    return false;
+  }
+
+  function beginTurn() {
+    holdDone = null;
+    if (checkEnd()) return;
+    let guard = 0;
+    while (guard++ < 14) {
+      const s = get();
+      const fs = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
+      let queue = syncQueue(fs, [...s.queue]);
+      const me = fs.find((f) => f.id === queue[0]);
+      if (!me) {
+        endFight(true);
+        return;
+      }
+      if (me.vigor <= 0) {
+        queue.push(queue.shift()!);
+        set({ fighters: fs, queue });
+        continue;
+      }
+      if (me.poison > 0) {
+        const before = me.vigor;
+        const dmg = Math.max(6, Math.round(me.vigorMax * 0.04));
+        me.vigor = Math.max(0, me.vigor - dmg);
+        me.poison -= 1;
+        pushLog(`${me.name} suffers ${dmg} from the Lord's poison.`);
+        float(`-${dmg}`, "hurt", me.id);
+        playSfx("Enemy Stagger Groan", "hurt");
+        if (me.side === "party" && before > 0 && me.vigor <= 0) playSfx(PARTY_DOWN, "hurt");
+      }
+      if (me.burn > 0) {
+        const before = me.vigor;
+        const dmg = Math.max(4, Math.round(me.vigorMax * 0.03));
+        me.vigor = Math.max(0, me.vigor - dmg);
+        me.burn -= 1;
+        pushLog(`${me.name} burns for ${dmg}.`);
+        if (me.side === "party" && before > 0 && me.vigor <= 0) playSfx(PARTY_DOWN, "hurt");
+      }
+      if (me.vigor <= 0) {
+        queue.push(queue.shift()!);
+        set({ fighters: fs, queue });
+        continue;
+      }
+      if (me.stun > 0) {
+        me.stun -= 1;
+        tickBuffs(me);
+        queue.push(queue.shift()!);
+        set({ fighters: fs, queue });
+        pushLog(`${me.name} is dazed and loses the moment.`);
+        continue;
+      }
+      if (me.side === "party" && fs.some((f) => f.aura && f.vigor > 0 && f.side === "party")) {
+        const heal = Math.max(1, Math.round(me.vigorMax * 0.05));
+        me.vigor = Math.min(me.vigorMax, me.vigor + heal);
+      }
+      let shield = s.shield;
+      let shieldTurns = s.shieldTurns;
+      if (me.side === "party" && shieldTurns > 0) {
+        shieldTurns -= 1;
+        if (shieldTurns <= 0) shield = 0;
+      }
+      const enemies = living(fs, "enemy");
+      const targetId = enemies.some((e) => e.id === s.targetId) ? s.targetId : enemies[0]?.id ?? null;
+      set({ fighters: fs, queue, shield, shieldTurns, targetId, spellOpen: false });
+      if (me.side === "enemy") {
+        if (me.boss) {
+          sLord(me, fs, queue);
+        }
+        set({ fighters: fs, queue, phase: "enemy", shield, shieldTurns, targetId });
+        later(() => {
+          if (get().phase === "enemy") runEnemy();
+        }, 720);
+        return;
+      }
+      if (me.kind === "warden" && me.channel) {
+        set({ phase: "enemy" });
+        later(() => {
+          if (get().phase === "enemy") releaseWrath();
+        }, 480);
+        return;
+      }
+      set({ phase: "choose" });
+      return;
+    }
+  }
+
+  function sLord(lord: Fighter, fs: Fighter[], queue: string[]) {
+    const s = get();
+    let lordTurns = s.lordTurns + 1;
+    let summoned = s.summoned;
+    let escalated = s.escalated;
+    if (lordTurns % 5 === 0) {
+      const heal = Math.round(lord.vigorMax * 0.08);
+      lord.vigor = Math.min(lord.vigorMax, lord.vigor + heal);
+      pushLog(`The Lord drinks. +${heal} vigor.`);
+      playSfx("Healing Spell Chime", "heal");
+    }
+    if (!summoned && lord.vigor / lord.vigorMax <= 0.7) {
+      summoned = true;
+      const minion = enemyBuild("minion", Math.max(12, lord.level - 6), "-summon");
+      fs.push(minion);
+      queue.splice(1, 0, minion.id);
+      pushLog("At seventy percent he spills a wraith onto the floor.");
+      playSfx("Boss Phase Change");
+    }
+    if (!escalated && lord.vigor / lord.vigorMax <= 0.3) {
+      escalated = true;
+      lord.buffs = [...lord.buffs, { id: "rage", turns: 99, atk: 0.3, def: 0, agi: 0.15, pre: 0 }];
+      pushLog("The pattern breaks. He is faster, and angrier.");
+      playSfx("Dragon Roar Deep");
+    }
+    set({ lordTurns, summoned, escalated });
+  }
+
+  function afterPlayer(actedId: string) {
+    const s = get();
+    if (checkEnd()) return;
+    const fs = s.fighters;
+    const boss = fs.find((f) => f.boss && f.vigor > 0);
+    const actor = fs.find((f) => f.id === actedId);
+    if (boss && actor?.kind === "trippy") {
+      for (const ally of fs) {
+        if (ally.side === "party" && ally.vigor > 0) ally.poison = Math.max(ally.poison, 3);
+      }
+      pushLog("The Lord answers Trippy with a sweet poison.");
+      playSfx("Ghost Whisper");
+    }
+    const allies = living(fs, "party");
+    if (allies.length > 1) {
+      const digit = 1 + Math.floor(Math.random() * 4);
+      qteSeq += 1;
+      set({ phase: "qte", qteDigit: digit, qteSeq });
+      // the real window starts in qteShown() once the prompt has painted;
+      // this is only a fallback if the UI never mounts
+      later(() => {
+        if (get().phase === "qte") failChain();
+      }, QTE_MS + 15000);
+      return;
+    }
+    rotate();
+    beginTurn();
+  }
+
+  // GDD 3.3: Agility order; a chain hands the *next* ally a turn. Track who
+  // has acted this round so a chain can't loop back to someone who already
+  // went (T chains -> Warden again, before the enemy ever moved).
+  function markActed(id: string | undefined, fs: Fighter[]) {
+    if (!id) return;
+    acted.add(id);
+    const alive = living(fs);
+    if (alive.every((f) => acted.has(f.id))) acted.clear();
+  }
+
+  function rotate() {
+    const s = get();
+    const queue = syncQueue(s.fighters, [...s.queue]);
+    const first = queue.shift();
+    if (first) queue.push(first);
+    markActed(first, s.fighters);
+    set({ queue, chain: 0 });
+  }
+
+  function successChain() {
+    clearTimers();
+    const s = get();
+    const chain = Math.min(5, s.chain + 1);
+    const queue = syncQueue(s.fighters, [...s.queue]);
+    const cur = queue.shift();
+    if (cur) queue.push(cur);
+    markActed(cur, s.fighters);
+    const allyIndex = queue.findIndex((id) => id !== cur && !acted.has(id) && s.fighters.find((f) => f.id === id && f.side === "party" && f.vigor > 0));
+    if (allyIndex > 0) {
+      const [id] = queue.splice(allyIndex, 1);
+      queue.unshift(id);
+    }
+    set({ queue, chain, phase: "choose" });
+    pushLog(`Chain ${chain}. Damage up.`);
+    playSfx("Quest Accept Chime", "ui");
+    beginTurn();
+  }
+
+  function failChain() {
+    clearTimers();
+    if (get().phase !== "qte") return;
+    pushLog("The chain breaks.");
+    playSfx("Trap Snap", "miss");
+    rotate();
+    beginTurn();
+  }
+
+  function cue(kind: string, clip: string, ms = 800, targetId?: string, fs?: Fighter[]) {
+  const pt = targetId ? arenaPoint(fs ?? useGame.getState().fighters, targetId) : undefined;
+  playAct(kind, clip, ms, pt);
+}
+
+function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[], sound?: { rate?: number; attack?: string }) {
+    const bonus = 1 + get().chain * 0.05;
+    let used = mult * bonus;
+    let executed = false;
+    if (attacker.kind === "pusher" && attacker.gauge >= 100 && mult > 0) {
+      attacker.gauge = 0;
+      if (!target.boss && !target.mini) {
+        target.vigor = 0;
+        executed = true;
+        pushLog(`${attacker.name}'s gauge ends ${target.name}.`);
+        float("END", "hurt", target.id);
+        playSfx("Katana Unsheathe", "slash");
+        playSfx("Critical Hit Ding");
+        foeDown(target);
+        return;
+      }
+      used *= 2.15;
+      playSfx("Critical Hit Ding");
+      pushLog("The gauge crashes against a boss.");
+    }
+    const shield = { pool: get().shield };
+    const guardian = fs.find((f) => f.kind === "trippy" && f.vigor > 0) ?? null;
+    const result = strike(attacker, target, used, shield, guardian);
+    set({ shield: shield.pool });
+    pushLog(result.text);
+    if (result.amount > 0) {
+      float(`${result.crit ? "!" : ""}${executed ? "END" : `-${result.amount}`}`, "hurt", target.id);
+      if (sound?.attack) playSfx(sound.attack, "shot");
+      else if (attacker.kind === "warden") playSfx(result.crit ? "Warden Shotgun Blast" : "Warden Pistol Shot", "shot");
+      else if (attacker.kind === "pusher") playSfx("Katana Slash", "slash", 0.66, sound?.rate ?? 1);
+      else if (attacker.kind === "trippy") playSfx(result.crit ? "Thunder Hammer Slam" : "Jump Land Thud", "thud");
+      else playSfx(FOE_ATTACK[attacker.kind] ?? "Shield Bash Impact", "slash");
+      if (target.side === "party") {
+        playSfx("Enemy Stagger Groan", "hurt");
+        if (target.vigor <= 0) playSfx(PARTY_DOWN, "hurt");
+      }
+      if (target.vigor <= 0) foeDown(target);
+      if (target.side === "party") cue(target.kind, target.vigor <= 0 ? "Down" : "Hit", target.vigor <= 0 ? 1600 : 620);
+    } else playSfx("Arrow Whizz", "miss");
+    if (attacker.kind === "pusher" && attacker.level >= 50) {
+      attacker.gauge = Math.min(100, attacker.gauge + 8);
+    }
+  }
+
+  function runEnemy() {
+    const s = get();
+    if (s.phase !== "enemy") return;
+    const fs = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
+    const me = fs.find((f) => f.id === s.queue[0]);
+    if (!me || me.side !== "enemy") {
+      set({ fighters: fs });
+      beginTurn();
+      return;
+    }
+    const party = living(fs, "party").sort((a, b) => a.vigor / a.vigorMax - b.vigor / b.vigorMax);
+    let target = party[0];
+    if (me.confuse > 0 && Math.random() < 0.3) {
+      const mates = living(fs, "enemy");
+      target = mates[Math.floor(Math.random() * mates.length)] ?? target;
+    }
+    if (target) hitEnemy(me, target, get().escalated && me.boss ? 1.15 : 1, fs);
+    if (me.boss && get().escalated && target && target.vigor > 0 && me.vigor > 0) {
+      const again = living(fs, "party").sort((a, b) => a.vigor - b.vigor)[0];
+      if (again) hitEnemy(me, again, 0.75, fs);
+    }
+    tickBuffs(me);
+    set({ fighters: fs });
+    if (checkEnd()) return;
+    rotate();
+    beginTurn();
+  }
+
+  function releaseWrath() {
+    const s = get();
+    const fs = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
+    const me = fs.find((f) => f.kind === "warden");
+    const target = fs.find((f) => f.id === s.targetId && f.vigor > 0 && f.side === "enemy") ?? living(fs, "enemy")[0];
+    if (me && target) {
+      me.channel = false;
+      cue("warden", "Shoot", 700);
+      hitEnemy(me, target, 2.5, fs, { attack: "Lightning Bolt Zap" });
+      if (target.vigor > 0) target.stun = Math.max(target.stun, 2);
+      pushLog("Warden's Wrath lands.");
+    }
+    set({ fighters: fs });
+    if (!checkEnd()) afterPlayer(me?.id ?? "warden");
+  }
+
+  function ensurePlayer(kind?: string): Fighter | null {
+    const s = get();
+    if (s.phase !== "choose") return null;
+    const me = current(s);
+    if (!me || me.side !== "party") return null;
+    if (kind && me.kind !== kind) return null;
+    return me;
+  }
+
+  /** `mut` may return ms to hold the turn (an attack string still playing)
+   *  before the chain QTE / next turn; the menu stays closed meanwhile. */
+  function commit(mut: (fs: Fighter[], me: Fighter) => void | number, chainable = true) {
+    const s = get();
+    const me0 = current(s);
+    if (!me0 || s.phase !== "choose" || me0.side !== "party") return;
+    const fs = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
+    const me = fs.find((f) => f.id === me0.id)!;
+    const hold = mut(fs, me);
+    tickBuffs(me);
+    me.div = Math.min(me.divMax, me.div);
+    set({ fighters: fs, spellOpen: false });
+    if (checkEnd()) return;
+    const next = () => {
+      holdDone = null;
+      if (chainable) afterPlayer(me.id);
+      else {
+        rotate();
+        beginTurn();
+      }
+    };
+    if (hold && hold > 0) {
+      holdDone = next;
+      set({ phase: "enemy" });
+      // sim clock, like the string itself; checkEnd() is where a kill made
+      // during the string finally ends the fight (she is home by then)
+      simAfter(hold, () => {
+        if (get().phase === "enemy" && !checkEnd()) next();
+      });
+      return;
+    }
+    next();
+  }
+
+  /** Pusher's Attack: run in to sword reach, Slash1-5 back to back in place
+   *  (each hit lands at its blade contact), then turn and run back to her slot.
+   *  The string always plays out on the first foe's spot: a kill only makes the
+   *  later cuts find nothing. Nothing here ends the fight or opens the chain
+   *  QTE; commit()'s hold does that once she is home. Steps run on the sim clock. */
+  function pusherCombo(meId: string, firstId: string, fs: Fighter[]): number {
+    const spot = arenaPoint(fs, firstId);
+    const run = comboRun(arenaPoint(fs, "pusher"), spot);
+    if (run.ms) playAct("pusher", "Run", run.ms, spot, "in");
+    PUSHER_COMBO.forEach((h, i) => {
+      const at = run.ms + PUSHER_COMBO_AT[i];
+      // hold the last frame a beat so the next cut always takes over from it
+      simAfter(at, () => {
+        if (get().phase === "enemy") playAct("pusher", h.clip, h.dur + 150, spot);
+      });
+      simAfter(at + h.contact, () => {
+        const s = get();
+        if (s.phase !== "enemy") return;
+        const list = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
+        const me = list.find((f) => f.id === meId);
+        const target = list.find((f) => f.id === firstId);
+        if (!me || me.vigor <= 0 || !target || target.vigor <= 0) return; // already down: the cut finds nothing
+        hitEnemy(me, target, h.mult, list, { rate: PUSHER_SLASH_RATE[i] ?? 1 });
+        set({ fighters: list });
+        // the contact FX (flash, ring, sparks, hit-stop) are driven by this same event
+        if (spot) emitComboContact(i, spot);
+      });
+    });
+    const back = run.ms + PUSHER_COMBO_MS;
+    // turn (COMBO_TURN_MS, pivoting in place), run back to her slot, turn to face the foes again
+    if (run.ms) simAfter(back, () => get().phase === "enemy" && playAct("pusher", "Run", run.ms + 2 * COMBO_TURN_MS, spot, "out"));
+    return back + (run.ms ? run.ms + 2 * COMBO_TURN_MS : 0) + 150;
+  }
+
+  function buff(f: Fighter, id: string, turns: number, part: Partial<Fighter["buffs"][number]>) {
+    f.buffs = f.buffs.filter((b) => b.id !== id);
+    f.buffs.push({ id, turns, atk: 0, def: 0, agi: 0, pre: 0, ...part });
+  }
+
+  function randomEnemies(fs: Fighter[]) {
+    return living(fs, "enemy");
+  }
+
+  kickoffTurn = () => beginTurn();
+
+  return {
+    phase: "title",
+    pausedFrom: "explore",
+    region: "forest",
+    dose: "trial",
+    durationMs: TRIAL_MS,
+    remainingMs: TRIAL_MS,
+    party: freshParty(EMPTY_FLAGS),
+    items: { potion: 4, antidote: 1 },
+    flags: { ...EMPTY_FLAGS },
+    defeated: [],
+    marks: [],
+    contrast: false,
+    muted: false,
+    talk: [],
+    talkIndex: 0,
+    afterTalk: null,
+    toast: null,
+    fighters: [],
+    queue: [],
+    encounterId: null,
+    targetId: null,
+    spellOpen: false,
+    chain: 0,
+    log: [],
+    floats: [],
+    qteDigit: 1,
+    qteSeq: 0,
+    victory: null,
+    dismissVictory: () => {
+      click();
+      set({ victory: null });
+    },
+    qteShown: (seq) => {
+      const s = get();
+      if (seq !== qteSeq || (s.phase !== "qte" && s.phase !== "fieldqte")) return;
+      clearTimers();
+      // the window is QTE_MS of wall clock AND at least QTE_FRAMES painted
+      // frames, so at 1-2 FPS the prompt still stays up for several seconds
+      const f0 = sim.frames;
+      const expire = () => {
+        const now = get();
+        if (seq !== qteSeq) return;
+        if (sim.frames - f0 < QTE_FRAMES) {
+          later(expire, 150);
+          return;
+        }
+        if (now.phase === "qte") failChain();
+        else if (now.phase === "fieldqte") failField(now.field?.id ?? "");
+      };
+      later(expire, QTE_MS);
+    },
+    field: null,
+    shield: 0,
+    shieldTurns: 0,
+    lordTurns: 0,
+    summoned: false,
+    escalated: false,
+    failReason: "wipe",
+    joke: JOKES.forest,
+    crackSeen: 0,
+    hasSave: false,
+    saveMenu: null,
+    saveSel: 0,
+    saveConfirm: null,
+    saves: { auto: null, slots: [null, null, null] },
+    ringFocus: 0,
+    spellFocus: 0,
+    regroupHold: null,
+
+    boot: () => {
+      migrateLegacy();
+      set({ hasSave: hasAnySave(), saves: listSaves() });
+    },
+
+    openSaveLoad: (from) => {
+      regroupHold.cancel();
+      const saves = listSaves();
+      set({ saveMenu: from, saveConfirm: null, saves, hasSave: hasAnySave() });
+    },
+    closeSaveLoad: () => set({ saveMenu: null, saveConfirm: null }),
+    selectSlot: (slot) => {
+      if (isSlot(slot)) set({ saveSel: slot });
+    },
+    requestSave: (slot) => {
+      const s = get();
+      if (s.saveMenu !== "halted" || !isSlot(slot)) return;
+      if (s.saves.slots[slot]) set({ saveSel: slot, saveConfirm: slot });
+      else get().manualSave(slot);
+    },
+    confirmOverwrite: () => {
+      const slot = get().saveConfirm;
+      if (slot === null) return;
+      get().manualSave(slot);
+    },
+    cancelSaveConfirm: () => set({ saveConfirm: null }),
+    loadFrom: (where) => {
+      const save = readAt(where);
+      if (!save) return;
+      regroupHold.cancel();
+      clearTimers();
+      // a combo hold left over from a paused fight must not resume into the loaded game (v3.1)
+      holdDone = null;
+      applySave(save);
+      set({ saveMenu: null, saveConfirm: null });
+    },
+    setRingFocus: (i) => {
+      const n = ((Math.round(i) % RING.length) + RING.length) % RING.length;
+      if (RING[n] !== "regroup") regroupHold.end("pad");
+      set({ ringFocus: n });
+    },
+    cycleTarget: (dir) => {
+      const s = get();
+      const foes = s.fighters.filter((f) => f.side === "enemy" && f.vigor > 0);
+      if (!foes.length) return;
+      const i = foes.findIndex((f) => f.id === s.targetId);
+      const next = foes[(i + dir + foes.length) % foes.length] ?? foes[0];
+      set({ targetId: next.id });
+    },
+    holdRegroupStart: (src) => {
+      const s = get();
+      if (s.phase !== "choose" || s.spellOpen || s.saveMenu) return;
+      regroupHold.start(src);
+    },
+    holdRegroupEnd: (src) => regroupHold.end(src),
+
+    start: (dose) => {
+      click();
+      clearTimers();
+      const flags = { ...EMPTY_FLAGS };
+      const durationMs = dose === "full" ? FULL_MS : TRIAL_MS;
+      const party = freshParty(flags);
+      resetSim(0, 11, 0);
+      set({
+        phase: "explore",
+        region: "forest",
+        dose,
+        durationMs,
+        remainingMs: durationMs,
+        party,
+        items: { potion: 4, antidote: 1 },
+        flags,
+        defeated: [],
+        marks: [],
+        talk: [],
+        toast: null,
+        fighters: [],
+        queue: [],
+        chain: 0,
+        log: [],
+        crackSeen: 0,
+        spellOpen: false,
+        encounterId: null,
+      });
+      checkpoint(true);
+      later(() => {
+        if (get().phase === "explore" && get().region === "forest" && !get().flags.intro) {
+          set({ flags: { ...get().flags, intro: true } });
+          say(TALKS.forest);
+        }
+      }, 1600);
+    },
+
+    // Title -> Continue opens the save/load screen (load path) instead of loading at once.
+    continueSave: () => {
+      click();
+      get().openSaveLoad("title");
+    },
+
+    advanceTalk: () => {
+      const s = get();
+      if (s.phase !== "talk") return;
+      click();
+      if (s.talkIndex < s.talk.length - 1) {
+        set({ talkIndex: s.talkIndex + 1 });
+        return;
+      }
+      const after = s.afterTalk;
+      set({ phase: after === "success" ? "success" : "explore", talk: [], afterTalk: null });
+    },
+
+    interact: () => {
+      const s = get();
+      if (s.phase !== "explore") return;
+      for (const enc of ENCOUNTERS[s.region]) if (GUARDS.has(enc.id) && tryGuardEncounter(enc.id, 4.5)) return;
+      const spot = nearestSpot(s);
+      if (!spot) {
+        note("Nothing here.");
+        return;
+      }
+      const flags = { ...s.flags };
+      const items = { ...s.items };
+      const marks = new Set(s.marks);
+      if (spot.id === "fungus") {
+        if (flags.fungi) return note("The fungi have already spoken.");
+        flags.fungi = true;
+        set({ flags });
+        refillMaxes(flags);
+        playSfx("Spore Cloud Hiss");
+        note(s.flags.grannyGift ? "Fungi dust. Divination swells. A line of lore sticks: the dose was never meant to leave the castle." : "Fungi dust. Divination swells. Esmeralda, just east of where you started, would take a handful.");
+        return;
+      }
+      if (spot.id === "walter") {
+        playSfx("Quest Accept Chime", "ui");
+        say([
+          { speaker: "Walter", text: "The cough sits in the ribs now. Selena's watch is still running. That is the time you have." },
+          { speaker: "Warden", text: "Stay here, Dad. The dose is in the castle. We'll bring it back." },
+          { speaker: "Walter", text: "Then go. Don't spend the watch standing with me." },
+        ]);
+        return;
+      }
+      if (spot.id === "esmeralda") {
+        const mend = (fracV: number, fracD: number) => {
+          const party = { ...get().party };
+          for (const id of HERO_ORDER) {
+            const max = heroStats(id, party[id].level, flags);
+            party[id] = {
+              ...party[id],
+              vigor: Math.min(max.vigorMax, party[id].vigor + Math.round(max.vigorMax * fracV)),
+              div: Math.min(max.divMax, party[id].div + Math.round(max.divMax * fracD)),
+            };
+          }
+          return party;
+        };
+        if (flags.grannyGift) {
+          say([{ speaker: "Esmeralda", text: "The basket is lighter now. Go north. I'll keep this corner." }]);
+          return;
+        }
+        if (flags.fungi) {
+          flags.grannyGift = true;
+          flags.grannyCookie = true;
+          marks.add("Esmeralda's sweets");
+          items.potion += 1;
+          set({ flags, items, marks: [...marks], party: mend(0.45, 0.2) });
+          playSfx("Healing Potion Drink", "ui");
+          say([
+            { speaker: "Esmeralda", text: "Blue fungi. Good. Cookies for all three of you, and the other sweets. Lemon, anise, a little ginger." },
+            { speaker: "Warden", text: "Grandmother. Stay in this corner. We'll bring the dose back." },
+            { speaker: "Esmeralda", text: "Then don't dawdle. That watch was Selena's, and it still runs." },
+          ]);
+          return;
+        }
+        if (!flags.grannyCookie) {
+          flags.grannyCookie = true;
+          set({ flags, party: mend(0.12, 0) });
+          playSfx("Gold Coins Spill", "ui");
+          say([
+            { speaker: "Esmeralda", text: "Warden. You still wear her watch. I am Esmeralda. I baked before the mist came in." },
+            { speaker: "Warden", text: "Grandmother. You shouldn't be this far into the wood." },
+            { speaker: "Esmeralda", text: "The blue fungi by the path. Bring me a handful. There's a cookie now, and other sweets when you come back." },
+          ]);
+          return;
+        }
+        say([{ speaker: "Esmeralda", text: "The blue fungi. Just a handful. The rest of the basket waits on the stump." }]);
+        return;
+      }
+      if (spot.id === "chest-f") {
+        if (s.defeated.includes("chest-f")) return note("Empty.");
+        items.potion += 1;
+        set({ items, defeated: [...s.defeated, "chest-f"] });
+        note("A moss chest. One potion.");
+        playSfx("Chest Open", "ui");
+        return;
+      }
+      if (spot.id === "vine") {
+        if (flags.vines) return note("The vines are already cut.");
+        flags.vines = true;
+        set({ flags });
+        playSfx("Katana Slash", "slash");
+        say([
+          { speaker: "Pusher S", text: "Vines. Your ant can wait. I'll cut." },
+          { speaker: "Warden", text: "I'll keep time while you cut. Trippy just stands in the cut." },
+        ]);
+        return;
+      }
+      if (spot.id === "fish") {
+        playSfx("Water Splash");
+        openField("fish", 3);
+        return;
+      }
+      if (spot.id === "shrine") {
+        playSfx("Shrine Bells Chime");
+        say([
+          { speaker: "Shrine", text: "Esmeralda's stone names the Apothecary Lord. It does not say why he locked the dose away." },
+          { speaker: "Warden", text: "Then the castle will." },
+        ]);
+        return;
+      }
+      if (spot.id === "cave") {
+        if (flags.amulet) return note("The cave is picked clean.");
+        flags.amulet = true;
+        set({ flags });
+        refillMaxes(flags);
+        playSfx("Secret Door Reveal");
+        note("An amulet. Vigor runs deeper.");
+        return;
+      }
+      if (spot.id === "bark") {
+        if (s.defeated.includes("bark")) return note("The willow is stripped.");
+        items.antidote += 1;
+        set({ items, defeated: [...s.defeated, "bark"] });
+        playSfx("Mana Potion Sip");
+        note("Bark strips. An antidote.");
+        return;
+      }
+      if (spot.id === "burn") {
+        if (flags.burned) return note("Ash and a path.");
+        flags.burned = true;
+        set({ flags });
+        playSfx("Warden Pistol Shot", "shot");
+        note("Warden burns the grass. A hilt glints underneath.");
+        return;
+      }
+      if (spot.id === "hilt") {
+        if (!flags.burned) return note("The grass is too thick.");
+        if (flags.hilt) return note("The hilt is already on Pusher's belt.");
+        flags.hilt = true;
+        set({ flags });
+        playSfx("Katana Unsheathe");
+        note("Sword hilt. Attacks bite harder.");
+        return;
+      }
+      if (spot.id === "pillars") {
+        if (flags.wisdom) return note("The pillars are quiet.");
+        playSfx("Magic Cast Chime");
+        openField("pillars", 3);
+        return;
+      }
+      if (spot.id === "spikes") {
+        if (s.defeated.includes("spikes")) return note("The spikes are spent.");
+        playSfx("Trap Snap");
+        openField("spikes", 1);
+        return;
+      }
+      if (spot.id === "vial") {
+        if (s.defeated.includes("vial")) return note("Glass and nothing else.");
+        const party = { ...s.party };
+        const hurt = Math.random() < 0.5;
+        const id = HERO_ORDER.slice().sort((a, b) => party[a].vigor / heroStats(a, party[a].level, flags).vigorMax - party[b].vigor / heroStats(b, party[b].level, flags).vigorMax)[0];
+        const max = heroStats(id, party[id].level, flags).vigorMax;
+        if (hurt) party[id] = { ...party[id], vigor: Math.max(1, party[id].vigor - 30) };
+        else party[id] = { ...party[id], vigor: Math.min(max, party[id].vigor + 50) };
+        set({ party, defeated: [...s.defeated, "vial"] });
+        playSfx(hurt ? "Enemy Stagger Groan" : "Healing Potion Drink", hurt ? "hurt" : "heal");
+        note(hurt ? "The vial bites. Someone loses vigor." : "The vial is kind. Vigor returns.");
+        return;
+      }
+      if (spot.id === "armor") {
+        if (flags.armor) return note("The stand is empty.");
+        flags.armor = true;
+        set({ flags });
+        refillMaxes(flags);
+        playSfx("Gold Coins Spill");
+        note("Secret armor. The party can take more.");
+        return;
+      }
+      if (spot.id === "lab") {
+        if (flags.lab) return note("You already know why he locked the cure.");
+        flags.lab = true;
+        set({ flags });
+        playSfx("Secret Door Reveal");
+        say(LAB_TALK);
+        return;
+      }
+      if (spot.kind === "fishing" || spot.kind === "pillar" || spot.kind === "spikes") return;
+      void marks;
+    },
+
+    fire: () => {
+      const s = get();
+      if (s.phase !== "explore") return;
+      const spot = nearestSpot(s);
+      // GDD: Warden's gun burns grass to reveal paths. Always show the shot
+      // (it used to be a sound + a toast only).
+      const ahead: [number, number, number] = [sim.x - Math.sin(sim.yaw) * 6, 1.1, sim.z - Math.cos(sim.yaw) * 6];
+      playAct("warden", "Shoot", 650, spot?.id === "burn" ? [spot.x, 0.6, spot.z] : ahead);
+      if (spot?.id === "burn") get().interact();
+      else {
+        playSfx("Warden Pistol Shot", "shot");
+        note(s.region === "grass" && !s.flags.burned ? "Nothing here burns. Find the dry grass." : "Warden fires a warning shot. Nothing here burns.");
+      }
+    },
+
+    togglePause: () => {
+      const s = get();
+      if (s.phase === "pause") {
+        click();
+        const back = s.pausedFrom;
+        set({ phase: back });
+        if (back === "enemy") later(() => get().phase === "enemy" && (holdDone ? holdDone() : runEnemy()), 400);
+        // qte: the remounted prompt calls qteShown() and restarts the window
+        return;
+      }
+      if (s.phase === "explore" || s.phase === "choose" || s.phase === "enemy" || s.phase === "qte") {
+        click();
+        clearTimers();
+        regroupHold.cancel();
+        set({ phase: "pause", pausedFrom: s.phase });
+      }
+    },
+
+    toggleContrast: () => {
+      click();
+      set((s) => ({ contrast: !s.contrast }));
+    },
+    toggleMute: () => {
+      const next = !get().muted;
+      if (next) {
+        click();
+        setMuted(true);
+        set({ muted: true });
+      } else {
+        setMuted(false);
+        set({ muted: false });
+        click();
+      }
+    },
+
+    // Manual Save writes only the chosen manual slot (1-3). It cannot write the autosave row.
+    manualSave: (slot) => {
+      if (!isSlot(slot)) return;
+      writeSlot(slot, snapshot(true));
+      set({ hasSave: true, saves: listSaves(), saveSel: slot, saveConfirm: null });
+      playSfx("Save Point Glow", "ui");
+      note("Saved under the watch.");
+    },
+
+    toTitle: () => {
+      click();
+      clearTimers();
+      holdDone = null;
+      regroupHold.cancel();
+      set({ phase: "title", fighters: [], talk: [], saveMenu: null, saveConfirm: null });
+    },
+
+    // Retry: the most recently written of the autosave and the 3 manual slots (by write
+    // time); with no save at all, start(dose) as before.
+    retry: () => {
+      click();
+      const found = newestSave();
+      clearTimers();
+      holdDone = null;
+      regroupHold.cancel();
+      if (!found) {
+        get().start(get().dose);
+        return;
+      }
+      const save: Save = { ...found.save };
+      const marks = new Set(save.marks);
+      marks.add("Dose lost");
+      save.marks = [...marks];
+      // The Retry write-back is a system write: it goes to the autosave row, never into a
+      // player's manual slot (GM review Dec 12, call 2).
+      writeAuto(save);
+      applySave(save);
+      set({ saves: listSaves() });
+    },
+
+    abuse: () => {
+      commit((fs, me) => {
+        const foes = randomEnemies(fs);
+        const target = fs.find((f) => f.id === get().targetId && f.vigor > 0 && f.side === "enemy") ?? foes[0];
+        if (!target) return;
+        if (me.kind === "pusher") {
+          me.gauge = Math.min(100, me.gauge + 25);
+          me.div = Math.min(me.divMax, me.div + Math.round(me.divMax * 0.08));
+          if (me.level >= 50) me.gauge = Math.min(100, me.gauge + 1);
+          return pusherCombo(me.id, target.id, fs);
+        }
+        cue(me.kind, me.kind === "warden" ? "Shoot" : me.kind === "trippy" ? "Punch" : "Slash", me.kind === "warden" ? 700 : me.kind === "trippy" ? 720 : 780, target.id, fs);
+        hitEnemy(me, target, 1, fs);
+        me.div = Math.min(me.divMax, me.div + Math.round(me.divMax * 0.08));
+      });
+    },
+
+    openSpells: () => {
+      if (get().phase !== "choose") return;
+      click();
+      set({ spellOpen: true, spellFocus: 0 });
+    },
+    moveSpellFocus: (dir) => {
+      const s = get();
+      if (s.phase !== "choose" || !s.spellOpen || s.saveMenu) return;
+      const n = spellList(s).length;
+      if (!n) return;
+      set({ spellFocus: (((s.spellFocus + dir) % n) + n) % n });
+    },
+    castFocusedSpell: () => {
+      const s = get();
+      if (s.phase !== "choose" || !s.spellOpen || s.saveMenu) return;
+      const skill = spellList(s)[s.spellFocus];
+      if (skill) s.cast(skill.id);
+    },
+    closeSpells: () => {
+      click();
+      set({ spellOpen: false });
+    },
+
+    cast: (skillId) => {
+      const skill = SKILLS.find((k) => k.id === skillId);
+      const me0 = ensurePlayer();
+      if (!skill || !me0 || skill.passive || skill.hero !== me0.kind) return;
+      const cost = spellCost(me0.kind as HeroId, me0.level, skill.cost);
+      if (me0.div < cost) {
+        note("Not enough divination.");
+        return;
+      }
+      commit((fs, me) => {
+        me.div -= spellCost(me.kind as HeroId, me.level, skill.cost);
+        const foes = () => randomEnemies(fs);
+        const one = () => fs.find((f) => f.id === get().targetId && f.side === "enemy" && f.vigor > 0) ?? foes()[0];
+        const tgt = one()?.id;
+        spellCue(skill.id);
+        if (me.kind === "warden") cue(me.kind, skill.id === "wrath" ? "Aim" : skill.id === "reload" ? "Reload" : "Shoot", skill.id === "wrath" ? 1400 : 800, tgt, fs);
+        if (me.kind === "pusher") cue(me.kind, skill.id === "charger" ? "Charge" : skill.id === "surge" ? "Block" : "Slash", skill.id === "charger" ? 900 : 800, tgt, fs);
+        // Trippy: offensive skills get punch variants, Ant Strength a glowing fist
+        if (me.kind === "trippy") {
+          const v = TRIPPY_SKILL_MOVES[skill.id];
+          if (v) cue(me.kind, v[0], v[1], tgt, fs);
+        }
+        if (skill.id === "waltz") {
+          const t = one();
+          if (t) hitEnemy(me, t, 1.25, fs);
+          const allies = living(fs, "party").filter((f) => f.id !== me.id).slice(0, 2);
+          for (const a of allies) buff(a, "waltz", 2, { atk: 0.2, agi: 0.1 });
+          pushLog("Two allies move like the shot was a song.");
+        } else if (skill.id === "dad") {
+          for (let i = 0; i < 4; i++) {
+            const pool = foes();
+            if (!pool.length) break;
+            const t = pool[Math.floor(Math.random() * pool.length)];
+            hitEnemy(me, t, 0.62, fs);
+            if (t.vigor > 0 && Math.random() < 0.3) t.stun = Math.max(t.stun, 1);
+          }
+          const t = one();
+          if (t && t.vigor > 0 && !t.boss && !t.mini && Math.random() < 0.8) {
+            t.vigor = Math.max(1, Math.floor(t.vigor * 0.5));
+            pushLog(`${t.name} is cut in half where it counts.`);
+          }
+        } else if (skill.id === "scourge") {
+          for (const t of foes()) {
+            hitEnemy(me, t, 1.05, fs);
+            if (Math.random() < 0.2) t.confuse = Math.max(t.confuse, 2);
+            buff(t, "scourge", 3, { atk: -0.1, def: -0.2, pre: -0.2 });
+          }
+        } else if (skill.id === "barrage") {
+          for (let i = 0; i < 6; i++) {
+            const pool = foes();
+            if (!pool.length) break;
+            hitEnemy(me, pool[Math.floor(Math.random() * pool.length)], 0.4, fs);
+          }
+        } else if (skill.id === "pierce") {
+          for (const t of foes().slice(0, 3)) hitEnemy(me, t, 1.35, fs);
+        } else if (skill.id === "wrath") {
+          me.channel = true;
+          pushLog("Warden takes a breath and lines up the next shot.");
+        } else if (skill.id === "half") {
+          for (const t of foes().slice(0, 3)) {
+            hitEnemy(me, t, 1.05, fs);
+            if (Math.random() < 0.25 && t.vigor > 0) hitEnemy(me, t, 0.5, fs);
+          }
+          me.gauge = Math.min(100, me.gauge + 15);
+        } else if (skill.id === "charger") {
+          me.gauge = Math.min(100, me.gauge + 50);
+          const t = one();
+          if (t) hitEnemy(me, t, me.gauge >= 100 ? 1.4 : 0.45, fs);
+          pushLog(`Sword gauge ${me.gauge}.`);
+        } else if (skill.id === "surge") {
+          for (const t of foes().slice(0, 4)) {
+            hitEnemy(me, t, 0.9, fs);
+            if (t.vigor > 0) t.poison = Math.max(t.poison, 3);
+          }
+          pushLog("The sheath leaves a bleed.");
+        } else if (skill.id === "elemental") {
+          const t = one();
+          if (t) {
+            const affinity = me.level >= 35 ? 1.15 : 1;
+            hitEnemy(me, t, 1.55 * affinity, fs);
+            if (t.vigor > 0) {
+              if (Math.random() < 0.5) {
+                t.burn = 3;
+                playSfx("Fireball Cast");
+                pushLog("Burn.");
+              } else {
+                t.stun = Math.max(t.stun, 1);
+                playSfx("Ice Shard Cast");
+                pushLog("Freeze.");
+              }
+            }
+          }
+        } else if (skill.id === "dance") {
+          me.critBonus += 0.2;
+          for (const t of foes()) hitEnemy(me, t, 0.9, fs);
+          me.critBonus -= 0.2;
+        } else if (skill.id === "fury") {
+          me.gauge = 100;
+          const t = one();
+          if (t) {
+            hitEnemy(me, t, 1.2, fs);
+            if (t.vigor > 0) {
+              me.gauge = 100;
+              hitEnemy(me, t, 1.2, fs);
+            }
+          }
+        } else if (skill.id === "trouble") {
+          const t = one();
+          if (t) {
+            hitEnemy(me, t, 0.8, fs);
+            if (t.vigor > 0) hitEnemy(me, t, 0.8, fs);
+            if (t.vigor > 0) buff(t, "daze", 2, { agi: -0.3, pre: -0.1 });
+          }
+        } else if (skill.id === "tonic") {
+          for (const a of living(fs, "party")) {
+            const heal = Math.round(a.vigorMax * 0.4);
+            a.vigor = Math.min(a.vigorMax, a.vigor + heal);
+            float(`+${heal}`, "heal", a.id);
+          }
+          pushLog("Trippy Toppy Tonic washes the party.");
+          playSfx("Healing Potion Drink", "heal");
+        } else if (skill.id === "fortify") {
+          me.fortify = true;
+          pushLog("Trippy is ready to take the next blow meant for the others.");
+        } else if (skill.id === "ant") {
+          buff(me, "ant", 3, { atk: 0.5 });
+          pushLog("Ant strength. The gloves get mean.");
+        } else if (skill.id === "pound") {
+          for (const t of foes()) {
+            hitEnemy(me, t, 1.05, fs);
+            if (t.vigor > 0) buff(t, "pound", 2, { atk: -0.2 });
+          }
+        } else if (skill.id === "shield") {
+          const pool = Math.round(me.vigorMax * 0.35);
+          set({ shield: get().shield + pool, shieldTurns: 3 });
+          pushLog(`A shell for ${pool} vigor.`);
+        }
+      });
+    },
+
+    cover: () => {
+      commit((fs, me) => {
+        me.cover = true;
+        if (me.kind === "trippy" && me.level >= 35) me.reflect = true;
+        me.div = Math.min(me.divMax, me.div + Math.round(me.divMax * 0.1));
+        playSfx(me.kind === "pusher" ? "Shield Block" : "Roll Dodge", "ui");
+        cue(me.kind, me.kind === "pusher" ? "Block" : "Dodge", 750);
+        pushLog(`${me.name} covers. Incoming harm is halved once.`);
+        void fs;
+      }, false);
+    },
+
+    skip: () => {
+      const s = get();
+      if (s.phase !== "choose") return;
+      click();
+      const queue = [...s.queue];
+      const id = queue.shift();
+      if (!id) return;
+      const insert = Math.min(1, queue.length);
+      queue.splice(insert, 0, id);
+      const fs = s.fighters.map((f) => ({ ...f }));
+      const me = fs.find((f) => f.id === id);
+      if (me) me.div = Math.min(me.divMax, me.div + Math.round(me.divMax * 0.06));
+      set({ queue, fighters: fs, chain: 0, spellOpen: false });
+      pushLog(`${me?.name ?? "They"} switches off and recovers a step.`);
+      beginTurn();
+    },
+
+    flee: () => {
+      const s = get();
+      if (s.phase !== "choose") return;
+      const foes = living(s.fighters, "enemy");
+      const avgE = foes.reduce((a, f) => a + f.level, 0) / Math.max(1, foes.length);
+      const avgP = HERO_ORDER.reduce((a, id) => a + s.party[id].level, 0) / 3;
+      let chance = 0.6 * (avgP / Math.max(1, avgE));
+      if (foes.some((f) => f.boss)) chance *= 0.35;
+      chance = Math.max(0.18, Math.min(0.85, chance));
+      if (Math.random() < chance) {
+        clearTimers();
+        sim.safeUntil = performance.now() + 1600;
+        sim.z = Math.min(12, sim.z + 3);
+        set({
+          phase: "explore",
+          fighters: [],
+          queue: [],
+          party: copyBack(s.fighters),
+          encounterId: null,
+        });
+        note("You regroup and slip back.");
+        playSfx("Portal Whoosh");
+        return;
+      }
+      pushLog("They don't let you leave.");
+      playSfx("Trap Snap", "miss");
+      rotate();
+      beginTurn();
+    },
+
+    usePotion: () => {
+      const s = get();
+      if (s.items.potion <= 0) return note("No potions.");
+      if (s.phase === "choose") {
+        commit((fs, me) => {
+          const heal = Math.round(me.vigorMax * 0.35);
+          me.vigor = Math.min(me.vigorMax, me.vigor + heal);
+          set({ items: { ...get().items, potion: get().items.potion - 1 } });
+          pushLog(`${me.name} takes a potion. +${heal}.`);
+          float(`+${heal}`, "heal", me.id);
+          playSfx("Healing Potion Drink", "heal");
+          void fs;
+        });
+        return;
+      }
+      if (s.phase === "pause" || s.phase === "explore") {
+        const party = { ...s.party };
+        const id = HERO_ORDER.slice().sort((a, b) => party[a].vigor - party[b].vigor)[0];
+        const max = heroStats(id, party[id].level, s.flags).vigorMax;
+        const heal = Math.round(max * 0.35);
+        party[id] = { ...party[id], vigor: Math.min(max, party[id].vigor + heal) };
+        set({ party, items: { ...s.items, potion: s.items.potion - 1 } });
+        playSfx("Healing Potion Drink", "heal");
+        note(`${id === "warden" ? "Warden" : id === "pusher" ? "Pusher S" : "Trippy"} drinks. +${heal}.`);
+      }
+    },
+
+    useAntidote: () => {
+      const s = get();
+      if (s.items.antidote <= 0) return note("No antidote.");
+      if (s.phase === "choose") {
+        const me = current();
+        if (!me || me.poison <= 0) return note("No poison to clear.");
+        commit((fs, actor) => {
+          actor.poison = 0;
+          set({ items: { ...get().items, antidote: get().items.antidote - 1 } });
+          playSfx("Healing Potion Drink", "heal");
+          pushLog(`${actor.name} chews an antidote.`);
+          void fs;
+        });
+      }
+    },
+
+    pickTarget: (id) => set({ targetId: id }),
+
+    answerQte: (digit) => {
+      const s = get();
+      if (s.phase === "qte") {
+        click();
+        if (digit === s.qteDigit) successChain();
+        else failChain();
+        return;
+      }
+      if (s.phase === "fieldqte" && s.field) {
+        click();
+        if (digit !== s.field.digit) {
+          clearTimers();
+          failField(s.field.id);
+          return;
+        }
+        const step = s.field.step + 1;
+        if (step >= s.field.steps) {
+          clearTimers();
+          winField(s.field.id);
+          return;
+        }
+        const next = 1 + Math.floor(Math.random() * 4);
+        set({ field: { ...s.field, step, digit: next } });
+        clearTimers();
+        qteSeq += 1;
+        set({ qteSeq });
+      }
+    },
+
+    tick: (dt) => {
+      const s = get();
+      if (s.phase !== "explore" && s.phase !== "choose" && s.phase !== "enemy" && s.phase !== "qte") return;
+      // Keep a full-precision clock outside the store. The store value is only
+      // committed every 250ms bucket; subtracting a ~16ms frame from the stale
+      // committed value never crossed a bucket, so the watch froze at 20:00.
+      if (preciseRemaining === null || Math.abs(preciseRemaining - s.remainingMs) >= 250) {
+        preciseRemaining = s.remainingMs;
+      }
+      const remainingMs = Math.max(0, preciseRemaining - dt * 1000);
+      preciseRemaining = remainingMs;
+      const stage = crackOf(remainingMs, s.durationMs);
+      if (stage > s.crackSeen) {
+        playSfx("Block Break Shatter", "crack");
+        set({ crackSeen: stage, remainingMs });
+      } else if (Math.floor(remainingMs / 250) !== Math.floor(s.remainingMs / 250)) {
+        set({ remainingMs });
+      }
+      if (remainingMs <= 0) {
+        clearTimers();
+        set({
+          phase: "gameover",
+          failReason: "timer",
+          joke: JOKES[s.region],
+          remainingMs: 0,
+          party: s.fighters.length ? copyBack(s.fighters) : s.party,
+        });
+      }
+    },
+  };
+
+  function nearestSpot(s: GameStore) {
+    let best: { id: string; kind: string; x: number; z: number; label: string } | null = null;
+    let bestD = Infinity;
+    for (const spot of SPOTS[s.region]) {
+      if (spot.id === "hilt" && !s.flags.burned) continue;
+      const reach = spot.id === "esmeralda" || spot.id === "walter" ? 3.2 : 2.5;
+      const d = Math.hypot(spot.x - sim.x, spot.z - sim.z);
+      if (d < reach && d < bestD) {
+        best = spot;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  function refillMaxes(flags: Flags) {
+    const party = { ...get().party };
+    for (const id of HERO_ORDER) {
+      const before = party[id];
+      const stats = heroStats(id, before.level, flags);
+      party[id] = {
+        ...before,
+        vigor: Math.min(stats.vigorMax, before.vigor + Math.round(stats.vigorMax * 0.1)),
+        div: Math.min(stats.divMax, before.div + Math.round(stats.divMax * 0.1)),
+      };
+    }
+    set({ party });
+  }
+
+  function openField(id: string, steps: number) {
+    const digit = 1 + Math.floor(Math.random() * 4);
+    qteSeq += 1;
+    set({ phase: "fieldqte", field: { id, step: 0, steps, digit }, qteDigit: digit, qteSeq });
+  }
+
+  function winField(id: string) {
+    const s = get();
+    if (id === "fish") {
+      const party = { ...s.party };
+      const hid = HERO_ORDER.slice().sort((a, b) => party[a].vigor - party[b].vigor)[0];
+      const max = heroStats(hid, party[hid].level, s.flags).vigorMax;
+      party[hid] = { ...party[hid], vigor: Math.min(max, party[hid].vigor + 50) };
+      const marks = new Set(s.marks);
+      marks.add("Line cast");
+      set({
+        phase: "explore",
+        field: null,
+        party,
+        items: { ...s.items, potion: s.items.potion + 1 },
+        marks: [...marks],
+      });
+      note("A fish. +50 vigor, and a potion for later.");
+      playSfx("Water Splash");
+      playSfx("Healing Potion Drink", "heal");
+      return;
+    }
+    if (id === "pillars") {
+      const flags = { ...s.flags, wisdom: true };
+      set({ phase: "explore", field: null, flags });
+      note("The pillars answer. Precision sharpens.");
+      playSfx("Shrine Bells Chime");
+      return;
+    }
+    if (id === "spikes") {
+      set({ phase: "explore", field: null, defeated: [...s.defeated, "spikes"] });
+      note("You clear the spikes.");
+      playSfx("Quest Complete Chime", "ui");
+    }
+  }
+
+  function failField(id: string) {
+    if (get().phase !== "fieldqte") return;
+    if (id === "spikes") {
+      const s = get();
+      const party = { ...s.party };
+      const loss = Math.max(8, Math.round(party.warden.vigor * 0.12));
+      party.warden = { ...party.warden, vigor: Math.max(0, party.warden.vigor - loss) };
+      set({ phase: "explore", field: null, party, defeated: [...s.defeated, "spikes"] });
+      if (party.warden.vigor <= 0 && party.pusher.vigor <= 0 && party.trippy.vigor <= 0) {
+        set({ phase: "gameover", failReason: "wipe", joke: JOKES[s.region] });
+        return;
+      }
+      note(`The spikes catch Warden for ${loss}.`);
+      playSfx("Trap Snap", "hurt");
+      if (party.warden.vigor <= 0) note("Warden is down. A potion, or the next region, can lift him.");
+      return;
+    }
+    set({ phase: "explore", field: null });
+    playSfx("Trap Snap", "miss");
+    note(id === "fish" ? "The fish slips the line." : "The arch stays mute.");
+  }
+});
+
+export function crackStage(remaining: number, duration: number) {
+  return crackOf(remaining, duration);
+}
+
+export function formatTime(ms: number) {
+  const s = Math.ceil(ms / 1000);
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, "0")}`;
+}
+
+export function tryEncounter(): boolean {
+  const s = useGame.getState();
+  if (s.phase !== "explore") return false;
+  if (performance.now() < sim.safeUntil) return false;
+  const list = ENCOUNTERS[s.region];
+  for (const enc of list) {
+    if (s.defeated.includes(enc.id)) continue;
+    if (enc.id === "c-lord" && !s.flags.lab) continue;
+    const off = sim.foeOff[enc.id];
+    const d = Math.hypot(enc.x + (off?.x ?? 0) - sim.x, enc.z + (off?.z ?? 0) - sim.z);
+    if (d < 2.35) {
+      startEncounter(enc.id);
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A gate guardian (f-beast, g-spirit) blocks the exit at z -27.2, but it
+ *  stands off the path, so a player pressing on the gate (or pressing E)
+ *  could be 3-6 m away and never inside the 2.35 m trigger. */
+export function tryGuardEncounter(id: string, reach = Infinity): boolean {
+  const s = useGame.getState();
+  if (s.phase !== "explore" || performance.now() < sim.safeUntil || s.defeated.includes(id)) return false;
+  const enc = ENCOUNTERS[s.region].find((e) => e.id === id);
+  if (!enc || Math.hypot(enc.x - sim.x, enc.z - sim.z) > reach) return false;
+  startEncounter(id);
+  return true;
+}
+
+export const GUARDS = new Set(["f-beast", "g-spirit"]);
+
+export function tryExit() {
+  const s = useGame.getState();
+  if (s.phase !== "explore") return;
+  if (sim.z > -29.2) return;
+  const why = blocked(s.region, sim.z, s.flags, s.defeated);
+  if (why) {
+    sim.z = -28.6;
+    return;
+  }
+  const idx = ORDER.indexOf(s.region);
+  if (idx < 0 || idx >= ORDER.length - 1) {
+    sim.z = -28.6;
+    return;
+  }
+  const next = ORDER[idx + 1];
+  const marks = new Set(s.marks);
+  marks.add(`${s.region} cleared`);
+  const party = { ...s.party };
+  for (const id of HERO_ORDER) {
+    const max = heroStats(id, party[id].level, s.flags);
+    party[id] = { ...party[id], vigor: max.vigorMax, div: max.divMax };
+  }
+  resetSim(0, 11, 0);
+  playSfx(next === "castle" ? "Secret Door Reveal" : "Portal Whoosh");
+  useGame.setState({ region: next, party, marks: [...marks], toast: `${next === "pond" ? "Pond bank" : next === "grass" ? "Yellow reach" : "The castle"}.` });
+  const save = {
+    v: 1 as const,
+    region: next,
+    party,
+    items: s.items,
+    flags: s.flags,
+    defeated: s.defeated,
+    marks: [...marks],
+    remainingMs: s.remainingMs,
+    durationMs: s.durationMs,
+    dose: s.dose,
+    x: 0,
+    z: 11,
+    yaw: 0,
+    contrast: s.contrast,
+  };
+  writeAuto(save);
+  useGame.setState({ hasSave: true, saves: listSaves() });
+  later(() => {
+    const flags = { ...useGame.getState().flags };
+    if (next === "pond" && !flags.pondTalk) {
+      flags.pondTalk = true;
+      useGame.setState({ flags });
+      useGame.setState({ phase: "talk", talk: TALKS.pond, talkIndex: 0, afterTalk: "explore" });
+    } else if (next === "grass" && !flags.grassTalk) {
+      flags.grassTalk = true;
+      useGame.setState({ flags });
+      useGame.setState({ phase: "talk", talk: TALKS.grass, talkIndex: 0, afterTalk: "explore" });
+    } else if (next === "castle" && !flags.castleTalk) {
+      flags.castleTalk = true;
+      useGame.setState({ flags });
+      useGame.setState({ phase: "talk", talk: TALKS.castle, talkIndex: 0, afterTalk: "explore" });
+    }
+  }, 600);
+}
+
+function startEncounter(id: string) {
+  const s = useGame.getState();
+  const enc = ENCOUNTERS[s.region].find((e) => e.id === id);
+  if (!enc) return;
+  acted.clear();
+  const heroes = HERO_ORDER.map((hid) => heroFighter(hid, s.party[hid].level, s.party[hid].vigor, s.party[hid].div, s.flags)).filter((f) => f.vigor > 0);
+  if (!heroes.length) {
+    useGame.setState({ phase: "gameover", failReason: "wipe", joke: JOKES[s.region] });
+    return;
+  }
+  const foes = enc.foes.map((f, i) => enemyBuild(f.kind, f.level, `-${i}`));
+  const lord = foes.find((f) => f.boss);
+  if (lord) {
+    lord.buffs.push({ id: "lord-atk", turns: 99, atk: 0.2, def: 0, agi: 0, pre: 0 });
+    for (const h of heroes) h.buffs.push({ id: "lord-def", turns: 99, atk: 0, def: -0.2, agi: 0, pre: 0 });
+  }
+  const fighters = [...heroes, ...foes];
+  const queue = fighters.slice().sort((a, b) => b.agi - a.agi).map((f) => f.id);
+  sim.arenaX = sim.x;
+  sim.arenaZ = sim.z;
+  sim.snap = true;
+  useGame.setState({
+    phase: "choose",
+    fighters,
+    queue,
+    encounterId: id,
+    targetId: foes[0]?.id ?? null,
+    chain: 0,
+    log: lord ? ["He buffs his own attack and thins your defense."] : ["Contact."],
+    spellOpen: false,
+    shield: 0,
+    shieldTurns: 0,
+    lordTurns: 0,
+    summoned: false,
+    escalated: false,
+    floats: [],
+  });
+  if (foes.some((f) => f.boss || f.mini)) playSfx("Boss Entrance Stomp");
+  else if (foes.some((f) => f.kind === "imp" || f.kind === "spore")) playSfx("Spore Imp Giggle", "ui");
+  else playSfx("Sword Clash", "ui");
+  later(() => kickoffTurn(), 40);
+}
+
+export function movementBlocked(): string | null {
+  const s = useGame.getState();
+  return blocked(s.region, sim.z, s.flags, s.defeated);
+}
+
+export { TRIAL_MS, FULL_MS };
+
+// Toasts expire on their own, and damage numbers never outlive the fight
+// (they used to be cleared by timers that clearTimers() cancelled).
+let toastTimer = 0;
+useGame.subscribe((s, prev) => {
+  if (s.toast && s.toast !== prev.toast) {
+    window.clearTimeout(toastTimer);
+    const text = s.toast;
+    toastTimer = window.setTimeout(() => {
+      if (useGame.getState().toast === text) useGame.setState({ toast: null });
+    }, 2600);
+  }
+  const battle = (p: string) => p === "choose" || p === "enemy" || p === "qte";
+  if (s.phase !== prev.phase && s.floats.length && (!battle(s.phase) || !battle(prev.phase)) && s.phase !== "pause") {
+    useGame.setState({ floats: [] });
+  }
+  if (s.victory && battle(s.phase) && !battle(prev.phase)) useGame.setState({ victory: null });
+});
