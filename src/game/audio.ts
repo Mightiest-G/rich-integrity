@@ -290,10 +290,15 @@ export function playSfx(name: string, fallback?: BlipKind, gain = 0.66, rate = 1
     spit(cached, gain, rate);
     return;
   }
-  if (fallback) blip(fallback);
   const audio = ctx;
   loadBuffer(url).then((buf) => {
-    if (!buf || muted || audio !== ctx) return;
+    if (muted || audio !== ctx) return;
+    // Real file is primary. The synth blip is a load-failure fallback only —
+    // firing it up front double-hits every first-time SFX (blip, then file).
+    if (!buf) {
+      if (fallback) blip(fallback);
+      return;
+    }
     spit(buf, gain, rate);
   });
 }

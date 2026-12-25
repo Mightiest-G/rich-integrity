@@ -8,3 +8,7 @@ node_modules/
 *.mp3
 *.wav
 *.zip
+dist/
+.wrangler/
+.output/
+.vercel/
