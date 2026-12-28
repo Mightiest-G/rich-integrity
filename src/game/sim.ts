@@ -90,6 +90,29 @@ export const PUSHER_COMBO = [
   { clip: "Slash4", dur: 917, contact: 646, trail: [583, 708], mult: 0.2, link: 60, blend: 0.4 },
   { clip: "Slash5", dur: 2333, contact: 938, trail: [917, 1042], mult: 0.3, link: 60, blend: 0.45 },
 ] as const;
+/**
+ * Inertial join-blend ease (trapezoid velocity): near-linear decay, so the
+ * peak angular speed of unwinding a join offset is as low as possible,
+ * with softened ends so it neither jerks in nor stops dead. u is 0..1.
+ */
+export function joinBlendEase(u: number): number {
+  const x = Math.max(0, Math.min(1, u));
+  const a = 0.18;
+  return x < a ? (x * x) / (2 * a * (1 - a)) : x > 1 - a ? 1 - ((1 - x) * (1 - x)) / (2 * a * (1 - a)) : (x - a / 2) / (1 - a);
+}
+
+/**
+ * The join blend must arm on the frame AFTER the mixer switch, not the
+ * switch frame itself: on the switch frame the mixer has already run with
+ * the previous cut, so capturing the offset then measures previous-vs-
+ * previous (~identity) and the new cut's first sampled pose pops in
+ * unblended next frame. Arming one frame later captures previous-final vs
+ * new-cut-first-pose, so the offset actually cancels the pop.
+ */
+export function shouldArmJoinBlend(switchFrame: number, frame: number): boolean {
+  return frame > switchFrame;
+}
+
 /** start (ms) of each cut within the string, and the string's length */
 export const PUSHER_COMBO_AT = PUSHER_COMBO.map((_, i) =>
   PUSHER_COMBO.slice(0, i).reduce((a, h, j) => a + h.dur - PUSHER_COMBO[j + 1].link, 0),

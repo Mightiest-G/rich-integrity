@@ -54,14 +54,52 @@ export function keyOf(where: SaveWhere): string {
   return SLOT_KEYS[where];
 }
 
+const REGIONS: RegionId[] = ["forest", "pond", "grass", "castle"];
+const HERO_IDS: HeroId[] = ["warden", "pusher", "trippy"];
+
+function finite(n: unknown): n is number {
+  return typeof n === "number" && Number.isFinite(n);
+}
+
+/**
+ * Parse + normalize a stored save. Core fields (version, region, party
+ * numbers, watch times) must be present and sane or the row is rejected;
+ * optional/older fields are filled with defaults so a save written before
+ * a field existed still loads instead of crashing the load screen or
+ * applying undefined party/items/flags into the store. A current save
+ * round-trips field-for-field (only savedAt/seq stamps are added on write).
+ */
 export function parseSave(raw: string | null): Save | null {
   if (!raw) return null;
   try {
     const d = JSON.parse(raw) as Save;
     if (!d || typeof d !== "object" || d.v !== 1) return null;
-    if (typeof d.region !== "string" || !d.party || typeof d.party !== "object") return null;
-    if (typeof d.remainingMs !== "number" || typeof d.durationMs !== "number") return null;
-    return d;
+    if (!REGIONS.includes(d.region) || !d.party || typeof d.party !== "object") return null;
+    if (!finite(d.remainingMs) || !finite(d.durationMs) || d.remainingMs < 0 || d.durationMs <= 0) return null;
+    const party = {} as Save["party"];
+    for (const id of HERO_IDS) {
+      const h = d.party[id];
+      if (!h || !finite(h.level) || !finite(h.xp) || !finite(h.vigor) || !finite(h.div)) return null;
+      party[id] = { level: h.level, xp: h.xp, vigor: h.vigor, div: h.div };
+    }
+    const strings = (v: unknown): string[] =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    return {
+      ...d,
+      party,
+      items: {
+        potion: finite(d.items?.potion) ? d.items.potion : 0,
+        antidote: finite(d.items?.antidote) ? d.items.antidote : 0,
+      },
+      flags: d.flags && typeof d.flags === "object" ? d.flags : ({} as Flags),
+      defeated: strings(d.defeated),
+      marks: strings(d.marks),
+      dose: d.dose === "full" ? "full" : "trial",
+      x: finite(d.x) ? d.x : 0,
+      z: finite(d.z) ? d.z : 11,
+      yaw: finite(d.yaw) ? d.yaw : 0,
+      contrast: d.contrast === true,
+    };
   } catch {
     return null;
   }

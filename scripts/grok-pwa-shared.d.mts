@@ -14,7 +14,8 @@ export declare function renderInstallPageHtml(
   context?: { host?: string | null; url?: string | null; site?: OgSite },
 ): string;
 export declare function renderWebManifest(hostHeader: string | null | undefined, site?: OgSite): string;
-export declare function renderIconPng(): Uint8Array<ArrayBuffer>;
+export declare function renderIconPng(size?: number): Uint8Array<ArrayBuffer>;
+export declare const ICON_SIZES: number[];
 export declare function grokPwaHeadTags(appName?: string): Array<[string, string]>;
 export declare const GROK_EXTENSIONS_SCRIPT_SRC: string;
 export declare function readGrokProjectId(): string;

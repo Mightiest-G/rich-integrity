@@ -1,6 +1,16 @@
 import { create } from "zustand";
 import { playSfx, setMuted } from "./audio.ts";
 import {
+  assetGateOpen,
+  chooseDegraded,
+  freshAssetGate,
+  reportAssetFailed,
+  reportAssetLoaded,
+  retryAssetGate,
+  type AssetGate,
+  type CriticalAssetId,
+} from "./assetGate.ts";
+import {
   blocked,
   EMPTY_FLAGS,
   ENCOUNTERS,
@@ -124,14 +134,20 @@ export type GameStore = {
   marks: string[];
   contrast: boolean;
   muted: boolean;
-  /** party GLBs settled (loaded, or failed into per-asset fallbacks): Start
-   * and the watch timer stay gated until this is true */
+  /** critical-asset gate (decoder + party GLBs): Start, Load, game-over
+   * Retry and the watch timer stay gated until every critical asset has
+   * loaded or the player explicitly chooses stand-ins after a failure */
+  assetsGate: AssetGate;
+  /** derived from assetsGate, kept as a plain boolean for the UI/timer */
   assetsReady: boolean;
-  /** last asset/decoder failure, shown with a Retry affordance */
+  /** last asset/decoder failure, shown with Retry / stand-ins affordances */
   assetsError: string | null;
   /** bumped by the Retry button; scene loaders key off it */
   assetsRetry: number;
-  setAssetsReady: () => void;
+  reportCriticalLoaded: (id: CriticalAssetId, generation: number) => void;
+  reportCriticalFailed: (id: CriticalAssetId, generation: number) => void;
+  /** explicit degraded choice: play with stand-ins for failed critical assets */
+  playWithStandIns: () => void;
   setAssetsError: (msg: string | null) => void;
   retryAssets: () => void;
   /** accessibility: longer QTE reaction window */
@@ -286,11 +302,15 @@ export const useGame = create<GameStore>((set, get) => {
     return {
       v: 1,
       region: s.region,
-      party: s.party,
-      items: s.items,
-      flags: s.flags,
-      defeated: s.defeated,
-      marks: s.marks,
+      party: {
+        warden: { ...s.party.warden },
+        pusher: { ...s.party.pusher },
+        trippy: { ...s.party.trippy },
+      },
+      items: { ...s.items },
+      flags: { ...s.flags },
+      defeated: [...s.defeated],
+      marks: [...s.marks],
       remainingMs: s.remainingMs,
       durationMs: s.durationMs,
       dose: s.dose,
@@ -333,22 +353,45 @@ export const useGame = create<GameStore>((set, get) => {
 
   function applySave(save: Save) {
     resetSim(save.x, save.z, save.yaw);
+    preciseRemaining = save.remainingMs;
+    acted.clear();
     set({
       phase: "explore",
+      pausedFrom: "explore",
       region: save.region,
-      party: save.party,
-      items: save.items,
+      party: {
+        warden: { ...save.party.warden },
+        pusher: { ...save.party.pusher },
+        trippy: { ...save.party.trippy },
+      },
+      items: { ...save.items },
       flags: { ...EMPTY_FLAGS, ...save.flags },
-      defeated: save.defeated,
-      marks: save.marks,
+      defeated: [...save.defeated],
+      marks: [...save.marks],
       remainingMs: save.remainingMs,
       durationMs: save.durationMs,
       dose: save.dose,
       contrast: save.contrast,
       talk: [],
+      talkIndex: 0,
+      afterTalk: null,
       toast: "Checkpoint.",
       fighters: [],
       queue: [],
+      encounterId: null,
+      targetId: null,
+      spellOpen: false,
+      chain: 0,
+      log: [],
+      floats: [],
+      victory: null,
+      field: null,
+      shield: 0,
+      shieldTurns: 0,
+      lordTurns: 0,
+      summoned: false,
+      escalated: false,
+      crackSeen: crackOf(save.remainingMs, save.durationMs),
       hasSave: true,
     });
   }
@@ -897,18 +940,35 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     marks: [],
     contrast: false,
     muted: false,
+    assetsGate: freshAssetGate(),
     assetsReady: false,
     assetsError: null,
     assetsRetry: 0,
-    setAssetsReady: () => {
-      if (!get().assetsReady) set({ assetsReady: true });
+    reportCriticalLoaded: (id, generation) => {
+      const gate = reportAssetLoaded(get().assetsGate, id, generation);
+      if (gate !== get().assetsGate) set({ assetsGate: gate, assetsReady: assetGateOpen(gate) });
+    },
+    reportCriticalFailed: (id, generation) => {
+      const gate = reportAssetFailed(get().assetsGate, id, generation);
+      // A failure never ungates Start/timer by itself: the gate opens only
+      // when everything loads, or the player explicitly picks stand-ins.
+      if (gate !== get().assetsGate) set({ assetsGate: gate, assetsReady: assetGateOpen(gate) });
+    },
+    playWithStandIns: () => {
+      const gate = chooseDegraded(get().assetsGate);
+      if (gate === get().assetsGate) return;
+      click();
+      set({ assetsGate: gate, assetsReady: assetGateOpen(gate) });
     },
     setAssetsError: (msg) => {
       if (get().assetsError !== msg) set({ assetsError: msg });
     },
     retryAssets: () => {
       click();
-      set((st) => ({ assetsRetry: st.assetsRetry + 1, assetsError: null }));
+      // Retry re-gates immediately: Start disables and the watch pauses
+      // until the new generation loads (or stand-ins are chosen again).
+      const gate = retryAssetGate(get().assetsGate);
+      set({ assetsGate: gate, assetsReady: false, assetsRetry: gate.generation, assetsError: null });
     },
     qteExtended:
       typeof window !== "undefined" && window.localStorage?.getItem(QTE_EXTENDED_KEY) === "1",
@@ -1005,6 +1065,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     },
     cancelSaveConfirm: () => set({ saveConfirm: null }),
     loadFrom: (where) => {
+      if (!get().assetsReady) return; // same gate as Start: no loading into a half-loaded world
       const save = readAt(where);
       if (!save) return;
       regroupHold.cancel();
@@ -1043,6 +1104,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       const flags = { ...EMPTY_FLAGS };
       const durationMs = dose === "full" ? FULL_MS : TRIAL_MS;
       const party = freshParty(flags);
+      preciseRemaining = durationMs;
       resetSim(0, 11, 0);
       set({
         phase: "explore",
@@ -1349,6 +1411,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     // Retry: the most recently written of the autosave and the 3 manual slots (by write
     // time); with no save at all, start(dose) as before.
     retry: () => {
+      if (!get().assetsReady) return;
       click();
       const found = newestSave();
       clearTimers();
@@ -1675,7 +1738,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           return;
         }
         const next = 1 + Math.floor(Math.random() * 4);
-        set({ field: { ...s.field, step, digit: next } });
+        // qteDigit drives the ears-only cue pitch; leaving it at step 1's
+        // digit played the wrong pitch for every later field-QTE step
+        set({ field: { ...s.field, step, digit: next }, qteDigit: next });
         clearTimers();
         qteSeq += 1;
         set({ qteSeq });

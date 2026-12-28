@@ -172,12 +172,13 @@ export function renderWebManifest(hostHeader, site) {
       display: "standalone",
       background_color: "#000000",
       theme_color: "#000000",
+      // Chrome/Android installability needs 192 + 512; 180 stays for Apple.
+      // The mark sits inside the maskable safe zone on a full-bleed ground.
       icons: [
-        {
-          src: "/__grok/icon-180.png",
-          sizes: "180x180",
-          type: "image/png",
-        },
+        { src: "/__grok/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+        { src: "/__grok/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+        { src: "/__grok/icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+        { src: "/__grok/icon-180.png", sizes: "180x180", type: "image/png", purpose: "any" },
       ],
     },
     null,
@@ -186,13 +187,14 @@ export function renderWebManifest(hostHeader, site) {
 }
 
 /**
- * The 180x180 PWA icon, generated in code (same mark as public/favicon.svg).
- * It used to be a committed public/__grok/icon-180.png, but the file was
- * swallowed by the blanket *.png gitignore and never reached the repo, so
- * the manifest icon 404'd in production. Generating it here means the dev
- * plugin and the deployed middleware serve identical bytes with no binary
- * asset to lose. Pure JS PNG (stored DEFLATE blocks) so it runs in the
- * worker runtime too; ~97 KB uncompressed is fine for an icon fetched once.
+ * PWA icons (180 Apple / 192 + 512 installability), generated in code
+ * (same mark as public/favicon.svg). They used to be a committed
+ * public/__grok/icon-180.png, but the file was swallowed by the blanket
+ * *.png gitignore and never reached the repo, so the manifest icon 404'd
+ * in production. Generating here means the dev plugin and the deployed
+ * middleware serve identical bytes with no binary asset to lose. Pure JS
+ * palette PNG (5 colours, 4-bit indices, stored DEFLATE blocks) so it
+ * runs in the worker runtime too; the 512 is ~132 KB fetched once.
  */
 const CRC_TABLE = (() => {
   const table = new Int32Array(256);
@@ -220,37 +222,42 @@ function pngChunk(type, data) {
   return out;
 }
 
-function iconPixel(x, y) {
+// palette indices: 0 ground, 1 gold capsule, 2 paper capsule, 3 red band, 4 green dot
+const ICON_PALETTE = new Uint8Array([
+  0x10, 0x0e, 0x0c, 0xe6, 0xc1, 0x5a, 0xf3, 0xea, 0xd7, 0xc4, 0x45, 0x36, 0x3d, 0xdc, 0x7a,
+]);
+
+function iconPixel(x, y, size) {
   // favicon.svg coordinates (32x32), sampled at pixel centres
-  const u = ((x + 0.5) / 180) * 32;
-  const v = ((y + 0.5) / 180) * 32;
+  const u = ((x + 0.5) / size) * 32;
+  const v = ((y + 0.5) / size) * 32;
   const inRoundRect = (rx, ry, w, h, r) => {
     if (u < rx || u > rx + w || v < ry || v > ry + h) return false;
     const cx = Math.min(Math.max(u, rx + r), rx + w - r);
     const cy = Math.min(Math.max(v, ry + r), ry + h - r);
     return (u - cx) ** 2 + (v - cy) ** 2 <= r * r;
   };
-  let rgb = [0x10, 0x0e, 0x0c];
-  if (inRoundRect(10, 3, 12, 12, 6)) rgb = [0xe6, 0xc1, 0x5a];
-  if (inRoundRect(10, 17, 12, 12, 6)) rgb = [0xf3, 0xea, 0xd7];
-  if (u >= 10 && u <= 22 && v >= 14.2 && v <= 16.4) rgb = [0xc4, 0x45, 0x36];
-  if ((u - 18.6) ** 2 + (v - 22.4) ** 2 <= 2.7 ** 2) rgb = [0x3d, 0xdc, 0x7a];
-  return rgb;
+  let idx = 0;
+  if (inRoundRect(10, 3, 12, 12, 6)) idx = 1;
+  if (inRoundRect(10, 17, 12, 12, 6)) idx = 2;
+  if (u >= 10 && u <= 22 && v >= 14.2 && v <= 16.4) idx = 3;
+  if ((u - 18.6) ** 2 + (v - 22.4) ** 2 <= 2.7 ** 2) idx = 4;
+  return idx;
 }
 
-let iconPngCache = null;
-export function renderIconPng() {
-  if (iconPngCache) return iconPngCache;
-  const size = 180;
-  const raw = new Uint8Array(size * (1 + size * 3));
+const iconPngCache = new Map();
+export function renderIconPng(size = 180) {
+  const cached = iconPngCache.get(size);
+  if (cached) return cached;
+  const rowBytes = Math.ceil(size / 2); // 4-bit palette indices, two per byte
+  const raw = new Uint8Array(size * (1 + rowBytes));
   let o = 0;
   for (let y = 0; y < size; y++) {
     raw[o++] = 0; // filter: none
-    for (let x = 0; x < size; x++) {
-      const [r, g, b] = iconPixel(x, y);
-      raw[o++] = r;
-      raw[o++] = g;
-      raw[o++] = b;
+    for (let x = 0; x < size; x += 2) {
+      const hi = iconPixel(x, y, size);
+      const lo = x + 1 < size ? iconPixel(x + 1, y, size) : 0;
+      raw[o++] = (hi << 4) | lo;
     }
   }
   // zlib stream of stored blocks (max 65535 bytes each) + Adler-32
@@ -281,17 +288,22 @@ export function renderIconPng() {
   const ihdrView = new DataView(ihdr.buffer);
   ihdrView.setUint32(0, size);
   ihdrView.setUint32(4, size);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // colour type: RGB
+  ihdr[8] = 4; // bit depth: 4-bit palette indices
+  ihdr[9] = 3; // colour type: palette
   const parts = [
     new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     pngChunk("IHDR", ihdr),
+    pngChunk("PLTE", ICON_PALETTE),
     pngChunk("IDAT", idat),
     pngChunk("IEND", new Uint8Array(0)),
   ];
-  iconPngCache = Buffer.concat(parts.map((part) => Buffer.from(part)));
-  return iconPngCache;
+  const png = Buffer.concat(parts.map((part) => Buffer.from(part)));
+  iconPngCache.set(size, png);
+  return png;
 }
+
+/** Icon sizes the plugin/middleware serve under /__grok/icon-<size>.png */
+export const ICON_SIZES = [180, 192, 512];
 
 export function grokPwaHeadTags(appName = DEFAULT_APP_NAME) {
   return [

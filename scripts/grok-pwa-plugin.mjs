@@ -63,8 +63,9 @@ function serveGrokPwa(middlewares, rootOf = () => process.cwd()) {
       return;
     }
 
-    if (pathOnly === "/__grok/icon-180.png") {
-      const body = renderIconPng();
+    const iconMatch = pathOnly.match(/^\/__grok\/icon-(180|192|512)\.png$/);
+    if (iconMatch) {
+      const body = renderIconPng(Number(iconMatch[1]));
       res.statusCode = 200;
       res.setHeader("content-type", "image/png");
       res.setHeader("cache-control", "public, max-age=86400");

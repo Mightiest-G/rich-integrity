@@ -521,7 +521,14 @@ test("renders the manifest with the per-app name", () => {
   const manifest = JSON.parse(renderWebManifest("wild-race.grok.me"));
   assert.equal(manifest.name, "Wild Race");
   assert.equal(manifest.short_name, "Wild Race");
-  assert.equal(manifest.icons[0].src, "/__grok/icon-180.png");
+  // installability: 192 + 512 (any + maskable), 180 kept for Apple
+  const iconKeys = manifest.icons.map((i) => `${i.src} ${i.sizes} ${i.purpose}`);
+  assert.deepEqual(iconKeys, [
+    "/__grok/icon-192.png 192x192 any",
+    "/__grok/icon-512.png 512x512 any",
+    "/__grok/icon-512.png 512x512 maskable",
+    "/__grok/icon-180.png 180x180 any",
+  ]);
 });
 
 // Tripwires: the deployed-app path only works if Nitro scans server/ — an
@@ -539,13 +546,20 @@ test("nitro middleware and its bundled assets exist", () => {
   assert.match(middleware, /virtual:grok-og-identity/);
   readFileSync(join(TEMPLATE_ROOT, "scripts/install-page.html"));
   readFileSync(join(TEMPLATE_ROOT, "public/__grok/install/styles.css"));
-  // The manifest icon is generated in code and served by plugin+middleware;
+  // The manifest icons are generated in code and served by plugin+middleware;
   // a committed PNG was lost to the *.png gitignore and 404'd in production.
-  assert.match(middleware, /icon-180\.png/);
-  const icon = renderIconPng();
-  assert.deepEqual([...icon.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  assert.equal(icon.readUInt32BE(16), 180);
-  assert.equal(icon.readUInt32BE(20), 180);
+  assert.match(middleware, /icon-\(180\|192\|512\)/);
+  const plugin = readFileSync(join(TEMPLATE_ROOT, "scripts/grok-pwa-plugin.mjs"), "utf8");
+  assert.match(plugin, /icon-\(180\|192\|512\)/);
+  for (const size of [180, 192, 512]) {
+    const icon = renderIconPng(size);
+    assert.deepEqual([...icon.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.equal(icon.readUInt32BE(16), size, `icon-${size} width`);
+    assert.equal(icon.readUInt32BE(20), size, `icon-${size} height`);
+    assert.equal(icon[24], 4, "4-bit palette");
+    assert.equal(icon[25], 3, "palette colour type");
+  }
+  assert.equal(renderIconPng().readUInt32BE(16), 180, "default size stays 180");
 });
 
 test("vite plugin bakes og identity as a virtual module", () => {

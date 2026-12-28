@@ -9,8 +9,9 @@ import { ENCOUNTERS, ENEMY_META, POND, REGION_META, SPOTS, inDeepWater } from ".
 import { ASSET_BASE, assetUrl } from "./assets.ts";
 import { consumeTaps, joy, look as lookJoy, setProbe, steerAxis, throttleAxis } from "./input.ts";
 import { advanceClock, BattleFx, camPunch, fxLog, hitStopNow, hits, spawnFx, spawnHit, useBladeTrail } from "./fx.tsx";
-import { COMBO_RUN_SPEED, COMBO_TURN_MS, ORBIT_DEFAULT, PARTY_SLOTS as SLOT_BY_ID, PUSHER_COMBO, anchors, arenaPoint, comboContacts, comboRun, lastComboContactSeq, orbit, orbitBy, playAct, recenterOrbit, resetSim, sim, tickSimTimers, zoomBy } from "./sim.ts";
+import { COMBO_RUN_SPEED, COMBO_TURN_MS, ORBIT_DEFAULT, PARTY_SLOTS as SLOT_BY_ID, PUSHER_COMBO, anchors, arenaPoint, comboContacts, comboRun, joinBlendEase, lastComboContactSeq, orbit, orbitBy, playAct, recenterOrbit, resetSim, shouldArmJoinBlend, sim, tickSimTimers, zoomBy } from "./sim.ts";
 import { GUARDS, movementBlocked, tryEncounter, tryExit, tryGuardEncounter, useGame } from "./store.ts";
+import type { CriticalAssetId } from "./assetGate.ts";
 import type { RegionId } from "./types.ts";
 
 declare global {
@@ -125,6 +126,14 @@ const SWORD_URL = "/models/sword.glb?v=4";
 const ESMERALDA_URL = "/models/esmeralda.glb?v=2";
 const WALTER_URL = "/models/walter.glb?v=2";
 const PARTY_GLB = [WARDEN_URL, PUSHER_URL, TRIPPY_V2_URL, GUN_URL, SWORD_URL] as const;
+/** critical assets behind the Start/timer gate, one probe each */
+const CRITICAL_GLB: { id: CriticalAssetId; url: string; label: string }[] = [
+  { id: "warden", url: WARDEN_URL, label: "Warden" },
+  { id: "pusher", url: PUSHER_URL, label: "Pusher S" },
+  { id: "trippy", url: TRIPPY_V2_URL, label: "Trippy" },
+  { id: "gun", url: GUN_URL, label: "gun" },
+  { id: "sword", url: SWORD_URL, label: "sword" },
+];
 const ESMERALDA_NEAR = 5.6;
 
 function prepareDecoders(gl?: THREE.WebGLRenderer) {
@@ -175,11 +184,18 @@ function AssetPlaceholder({ position }: { position?: [number, number, number] })
 /**
  * Per-asset error boundary. A single failed GLB used to throw through the
  * shared Suspense and blank the whole cast/scatter; now that asset swaps to
- * a placeholder, the failure is reported to the overlay banner, and the
- * party counts as settled so Start/timer are not gated forever.
+ * a placeholder and the failure is reported to the overlay banner. It must
+ * NOT ungate Start/timer: only a critical probe reports into the gate, and
+ * even then a failure keeps the gate closed until the player explicitly
+ * chooses stand-ins (or a Retry loads everything).
  */
 class AssetBoundary extends Component<
-  { label: string; fallback?: ReactNode; children: ReactNode },
+  {
+    label: string;
+    fallback?: ReactNode;
+    children: ReactNode;
+    critical?: { id: CriticalAssetId; generation: number };
+  },
   { failed: boolean }
 > {
   state = { failed: false };
@@ -190,7 +206,7 @@ class AssetBoundary extends Component<
     console.error(`[assets] ${this.props.label} failed to load`, err);
     const st = useGame.getState();
     st.setAssetsError(`(${this.props.label})`);
-    st.setAssetsReady();
+    if (this.props.critical) st.reportCriticalFailed(this.props.critical.id, this.props.critical.generation);
   }
   render() {
     if (this.state.failed) return this.props.fallback ?? <AssetPlaceholder />;
@@ -207,6 +223,7 @@ function DecoderGate({ children }: { children: ReactNode }) {
     loadMeshoptDecoder().then(
       () => {
         if (!live) return;
+        useGame.getState().reportCriticalLoaded("decoder", retry);
         setFailed(false);
         setReady(true);
         // On a retry after failure, drop cached GLB errors so the remounted
@@ -219,12 +236,13 @@ function DecoderGate({ children }: { children: ReactNode }) {
       (err) => {
         console.error(err);
         if (!live) return;
-        // Surface it (overlay banner + Retry) and render the fallback world
-        // instead of swallowing the failure into a permanently blank scene.
+        // Surface it (overlay banner + Retry / stand-ins) and render the
+        // fallback world instead of a permanently blank scene. The gate
+        // stays closed: a dead decoder must not ungate Start/timer.
         setFailed(true);
         const st = useGame.getState();
         st.setAssetsError("(model decoder)");
-        st.setAssetsReady();
+        st.reportCriticalFailed("decoder", retry);
       },
     );
     return () => {
@@ -255,11 +273,35 @@ function WhenPartyReady({ children }: { children: ReactNode }) {
 }
 
 function MarkParty() {
+  // dev-only readiness stamp; the Start/timer gate is fed by the critical
+  // probes below, never by this visual "party settled" marker
   useEffect(() => {
     if (import.meta.env.DEV) window.__partyReady = performance.now();
-    useGame.getState().setAssetsReady();
   }, []);
   return null;
+}
+
+/** One critical GLB's gate probe: suspends until it loads, then reports. */
+function CriticalProbe({ id, url, generation }: { id: CriticalAssetId; url: string; generation: number }) {
+  useModel(url);
+  useEffect(() => {
+    useGame.getState().reportCriticalLoaded(id, generation);
+  }, [id, generation]);
+  return null;
+}
+
+function CriticalProbes({ generation }: { generation: number }) {
+  return (
+    <>
+      {CRITICAL_GLB.map((a) => (
+        <AssetBoundary key={a.id} label={a.label} fallback={null} critical={{ id: a.id, generation }}>
+          <Suspense fallback={null}>
+            <CriticalProbe id={a.id} url={a.url} generation={generation} />
+          </Suspense>
+        </AssetBoundary>
+      ))}
+    </>
+  );
 }
 
 export function World() {
@@ -290,6 +332,7 @@ export function World() {
       )}
       <DecoderGate key={assetsRetry}>
       <BootLoaders />
+      <CriticalProbes generation={assetsRetry} />
       <Suspense fallback={null}>
         <Cast />
         <AssetBoundary label="Walter">
@@ -2964,6 +3007,9 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
   });
   const playing = useRef("");
   const lastSeq = useRef(0);
+  // combo join waiting to arm: set on the mixer-switch frame, armed by the
+  // join-blend layer on the NEXT frame (see shouldArmJoinBlend in sim.ts)
+  const pendingJoin = useRef<{ seq: number; ci: number; frame: number } | null>(null);
   useLayoutEffect(() => {
     const idle = actions.Idle;
     if (!idle) return;
@@ -3011,7 +3057,10 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
     // walk <-> run start in step: same phase of the cycle, so feet don't pop
     if (prev && loco(want) && loco(playing.current)) next.time = (prev.time / prev.getClip().duration) * next.getClip().duration;
     next.play();
-    if (comboJoin) prev?.stop();
+    if (comboJoin) {
+      prev?.stop();
+      pendingJoin.current = { seq, ci: comboIndex(want), frame: sim.frames };
+    }
     else if (prev) prev.crossFadeTo(next, fade, false);
     else next.fadeIn(fade);
     playing.current = want;
@@ -3121,7 +3170,7 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
   // 0.12s crossfade; a longer crossfade only shrinks the flip). Instead the
   // mixer hard-switches and this layer decays a per-bone pose offset:
   // output = slerp(offset, identity, ease(u)) * clipPose, where offset is
-  // captured at the switch so the first frame is exactly the previous pose
+  // captured against the switch frame's final pose so the first blended frame is exactly that pose
   // and the offset unwinds along a fixed axis into the new cut. No path
   // flip, contact poses land pure (offset is ~gone by each contact), and
   // join angular speeds stay in the clips' own range. Only bones the combo
@@ -3152,24 +3201,37 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
     if (who !== "pusher" || !blendBones.length) return;
     const act = sim.act.pusher;
     const ci = comboIndex(playing.current);
-    // arm on the first frame the mixer is actually playing the new cut
-    // (playing.current flips in the switch layer above, after the mixer ran)
-    if (ci >= 0 && act && act.clip === playing.current && joinBlend.current?.seq !== act.seq) {
+    // Arm on the first frame the mixer has actually SAMPLED the new cut.
+    // playing.current flips in the switch layer above, but that layer runs
+    // after the mixer in the same frame, so arming then captured the
+    // previous pose against itself (~identity offset) and the new cut's
+    // first sampled pose popped in unblended the next frame. The snapshot
+    // still holds the switch frame's final pose here, so the offset now
+    // cancels the real pop and the first blended frame repeats that pose.
+    const pending = pendingJoin.current;
+    if (
+      pending &&
+      ci >= 0 &&
+      act &&
+      act.seq === pending.seq &&
+      act.clip === playing.current &&
+      joinBlend.current?.seq !== act.seq &&
+      shouldArmJoinBlend(pending.frame, sim.frames)
+    ) {
+      pendingJoin.current = null;
       const off = new Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>();
       for (const b of blendBones) {
         const s = blendSnap.current.get(b);
         if (!s) continue;
         off.set(b, { q: s.q.clone().multiply(b.quaternion.clone().invert()), p: s.p.clone() });
       }
-      joinBlend.current = { seq: act.seq, start: sim.clock, dur: PUSHER_COMBO[ci].blend, off };
+      joinBlend.current = { seq: act.seq, start: sim.clock, dur: PUSHER_COMBO[pending.ci].blend, off };
+    } else if (pending && (!act || act.seq !== pending.seq || ci < 0)) {
+      pendingJoin.current = null; // superseded before it could arm
     }
     const jb = joinBlend.current;
     if (jb && ci >= 0) {
-      const u = THREE.MathUtils.clamp((sim.clock - jb.start) / jb.dur, 0, 1);
-      // trapezoid-velocity ease: near-linear decay (lowest peak angular
-      // speed) with softened ends so the unwind neither jerks in nor stops dead
-      const a = 0.18;
-      const e = u < a ? (u * u) / (2 * a * (1 - a)) : u > 1 - a ? 1 - ((1 - u) * (1 - u)) / (2 * a * (1 - a)) : (u - a / 2) / (1 - a);
+      const e = joinBlendEase((sim.clock - jb.start) / jb.dur);
       if (e < 1) {
         for (const b of blendBones) {
           const o = jb.off.get(b);

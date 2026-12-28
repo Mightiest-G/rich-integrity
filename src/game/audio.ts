@@ -362,9 +362,14 @@ function spit(buf: AudioBuffer, gain: number, rate = 1) {
  * synthesized so it works even if the SFX files failed to load. The digit
  * is also announced via aria-live in the UI; this is the ears-only channel.
  */
+/** Cue pitch per QTE digit: 1-4 ascending (C5 E5 G5 C6), distinct by ear. */
+export function qteCueFreq(digit: number): number {
+  return [0, 523.25, 659.25, 783.99, 1046.5][digit] ?? 660;
+}
+
 export function playQteCue(digit: number) {
   if (!ctx || muted) return;
-  const freq = [0, 523.25, 659.25, 783.99, 1046.5][digit] ?? 660;
+  const freq = qteCueFreq(digit);
   const o = ctx.createOscillator();
   const g = ctx.createGain();
   const now = ctx.currentTime;

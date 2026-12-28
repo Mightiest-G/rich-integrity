@@ -1,5 +1,5 @@
 /**
- * Runs BOTH test halves and reports both, even when the first fails.
+ * Runs ALL test halves and reports both, even when the first fails.
  * The old `a && b` npm script meant the TypeScript half never ran whenever
  * a scripts/*.test.mjs test failed, hiding its results entirely.
  */
@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 
 const halves = [
   ["scripts tests", ["--test", "scripts/**/*.test.mjs"]],
+  ["game tests", ["--experimental-strip-types", "--test", "tests/ri/ri-radial-save.test.mjs", "tests/ri/ri-dec28.test.mjs"]],
   [
     "src tests",
     [

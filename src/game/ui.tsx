@@ -7,6 +7,7 @@ import { joy, look } from "./input.ts";
 import { anchors, recenterOrbit, sim } from "./sim.ts";
 import { playQteCue } from "./audio.ts";
 import { crackStage, formatTime, useGame } from "./store.ts";
+import { failedCritical } from "./assetGate.ts";
 import { heroStats, xpToNext } from "./stats.ts";
 import type { HeroId } from "./types.ts";
 
@@ -35,22 +36,44 @@ export function Overlay() {
 }
 
 /** Decoder/GLB failures land here (scene sets assetsError) instead of a
- * silent blank world; Retry re-runs the decoder + asset loaders. */
+ * silent blank world. Retry re-runs the decoder + asset loaders and
+ * re-gates Start/timer until they settle. When a critical asset failed,
+ * Start stays disabled until the player explicitly chooses stand-ins. */
 function AssetsErrorBanner() {
   const error = useGame((s) => s.assetsError);
   const retry = useGame((s) => s.retryAssets);
-  if (!error) return null;
+  const ready = useGame((s) => s.assetsReady);
+  const gate = useGame((s) => s.assetsGate);
+  const standIns = useGame((s) => s.playWithStandIns);
+  const phase = useGame((s) => s.phase);
+  if (!error) {
+    // Retry during a run re-gates the watch; say so instead of silently pausing it
+    if (ready || phase === "title") return null;
+    return (
+      <div role="status" className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 -translate-x-1/2 rounded-2xl bg-ink/95 px-4 py-3 leak-ring">
+        <p className="font-sans text-sm text-paper">Reloading party models… the watch is paused.</p>
+      </div>
+    );
+  }
+  const gated = failedCritical(gate).length > 0 && !ready;
   return (
     <div
       role="alert"
-      className="pointer-events-auto absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
+      className="pointer-events-auto absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">
-        Some models could not load, so stand-ins are shown. {error}
+        {gated
+          ? `A party model could not load, so Start is held. Retry, or play with stand-ins. ${error}`
+          : `Some models could not load, so stand-ins are shown. ${error}`}
       </p>
       <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={retry}>
         Retry
       </button>
+      {gated && (
+        <button type="button" className="min-h-11 shrink-0 rounded-full px-4 font-sans text-paper leak-ring" onClick={standIns}>
+          Play with stand-ins
+        </button>
+      )}
     </div>
   );
 }
@@ -87,6 +110,7 @@ function Title() {
   const cont = useGame((s) => s.continueSave);
   const hasSave = useGame((s) => s.hasSave);
   const assetsReady = useGame((s) => s.assetsReady);
+  const assetsGate = useGame((s) => s.assetsGate);
   const qteExtended = useGame((s) => s.qteExtended);
   const toggleQteExtended = useGame((s) => s.toggleQteExtended);
   return (
@@ -125,7 +149,9 @@ function Title() {
       </div>
       {!assetsReady && (
         <p role="status" className="mt-3 font-sans text-sm text-paper/90">
-          Loading the party…
+          {failedCritical(assetsGate).length > 0
+            ? "A party model could not load. Retry above, or choose Play with stand-ins."
+            : "Loading the party…"}
         </p>
       )}
       <p className="mt-3 font-sans text-xs text-muted">Field trial is twenty minutes. The full dose is five hours, as written.</p>
@@ -750,6 +776,7 @@ function SaveLoad() {
   const back = useGame((s) => s.closeSaveLoad);
   const region = useGame((s) => s.region);
   const remaining = useGame((s) => s.remainingMs);
+  const assetsReady = useGame((s) => s.assetsReady);
   const canSave = from === "halted";
   const loadIt = (w: SaveWhere) => load(w);
   const btn = "pointer-events-auto min-h-11 rounded-full px-4 font-sans text-sm disabled:opacity-40";
@@ -765,7 +792,7 @@ function SaveLoad() {
             <SlotBody sv={saves.auto} />
             <p className="font-sans text-[11px] text-muted">Load only · written at region entrances and at the start checkpoint · a manual Save cannot overwrite this row</p>
           </div>
-          <button type="button" data-load-auto className={`${btn} bg-paper text-ink`} disabled={!saves.auto} onClick={() => loadIt("auto")}>Load</button>
+          <button type="button" data-load-auto className={`${btn} bg-paper text-ink`} disabled={!saves.auto || !assetsReady} onClick={() => loadIt("auto")}>Load</button>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
           {saves.slots.map((sv, i) => (
@@ -783,7 +810,7 @@ function SaveLoad() {
           ))}
         </div>
         <div className="mt-4 flex flex-wrap justify-center gap-2">
-          <button type="button" data-load-slot className={`${btn} text-paper leak-ring`} disabled={!saves.slots[sel]} onClick={() => loadIt(sel as SaveWhere)}>Load slot {sel + 1}</button>
+          <button type="button" data-load-slot className={`${btn} text-paper leak-ring`} disabled={!saves.slots[sel] || !assetsReady} onClick={() => loadIt(sel as SaveWhere)}>Load slot {sel + 1}</button>
           {canSave && (
             <button type="button" data-save-slot className={`${btn} bg-paper text-ink`} onClick={() => requestSave(sel)}>Save to slot {sel + 1}</button>
           )}
@@ -811,6 +838,7 @@ function GameOver() {
   const region = useGame((s) => s.region);
   const retry = useGame((s) => s.retry);
   const title = useGame((s) => s.toTitle);
+  const assetsReady = useGame((s) => s.assetsReady);
   const reason = useGame((s) => s.failReason);
   const [n, setN] = useState(0);
   const [done, setDone] = useState(false);
@@ -847,7 +875,7 @@ function GameOver() {
         {done && reason === "wipe" && <p className="mt-1 font-sans text-sm text-muted">The party is down. {JOKES[region] ? "" : ""}</p>}
         {done && (
           <div className="mt-6 flex justify-center gap-3">
-            <button type="button" className="min-h-12 rounded-full bg-good px-5 font-sans text-ink" onClick={retry}>Retry</button>
+            <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full bg-good px-5 font-sans text-ink disabled:opacity-40" onClick={retry}>Retry</button>
             <button type="button" className="min-h-12 rounded-full bg-danger px-5 font-sans text-paper" onClick={title}>Main menu</button>
           </div>
         )}

@@ -80,8 +80,9 @@ export default async function grokPwaMiddleware(
     });
   }
 
-  if (path === "/__grok/icon-180.png") {
-    return new Response(renderIconPng(), {
+  const iconMatch = path.match(/^\/__grok\/icon-(180|192|512)\.png$/);
+  if (iconMatch) {
+    return new Response(renderIconPng(Number(iconMatch[1])), {
       headers: {
         "content-type": "image/png",
         "cache-control": "public, max-age=86400",

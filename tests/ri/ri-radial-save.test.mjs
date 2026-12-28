@@ -402,7 +402,10 @@ test("ring has exactly five segments, 'Abuse Now' label, no Halt or Dose on it",
 // ======================= store.ts wiring (static) =======================
 test("store wiring: writers, Retry, Continue and Halted Save routes", () => {
   const st = code("store.ts");
-  assert.ok(!/rich-integrity-v1/.test(st) && !/localStorage/.test(st), "store.ts no longer touches the old key directly");
+  // store.ts must not touch save keys directly (saves.ts owns them); the
+  // only localStorage it may use is the QTE-extended accessibility toggle
+  assert.ok(!/rich-integrity-v1/.test(st), "store.ts no longer touches the old save key directly");
+  assert.ok(!/localStorage\?\.(getItem|setItem)\((?!QTE_EXTENDED_KEY)/.test(st), "only QTE_EXTENDED_KEY in store localStorage");
   assert.ok(/writeAuto\(/.test(body(st, "function checkpoint(")), "checkpoint() -> autosave");
   assert.ok(/checkpoint\(true\)/.test(body(st, "start: (dose) =>")), "start() still checkpoints (autosave)");
   const exit = body(st, "export function tryExit()");
@@ -429,9 +432,15 @@ const { skillsFor } = await import(G("data.ts"));
 const { sim } = await import(G("sim.ts"));
 mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
 
+const { CRITICAL_ASSETS } = await import(G("assetGate.ts"));
 function reset() {
   LS.clear();
   useGame.setState({ phase: "title", saveMenu: null, saveConfirm: null, regroupHold: null, spellOpen: false });
+  // open the Start/timer gate the way the scene probes do: every critical
+  // asset reports loaded for the current generation
+  const st = useGame.getState();
+  for (const id of CRITICAL_ASSETS) st.reportCriticalLoaded(id, st.assetsRetry);
+  assert.equal(useGame.getState().assetsReady, true, "gate open for store tests");
 }
 
 test("start(): writes the autosave row only, at the start checkpoint", () => {

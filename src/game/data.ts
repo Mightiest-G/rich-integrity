@@ -91,8 +91,13 @@ export function skillsFor(hero: HeroId, level: number, passive = false): Skill[]
   return SKILLS.filter((s) => s.hero === hero && s.level <= level && Boolean(s.passive) === passive);
 }
 
-export const ENEMY_META: Record<string, { name: string; mini?: boolean; boss?: boolean; bias: number; tint: string }> = {
-  imp: { name: "Spore Imp", bias: 0.86, tint: "#6e3d4a" },
+export const ENEMY_META: Record<
+  string,
+  { name: string; mini?: boolean; boss?: boolean; bias: number; tint: string; agi?: number; pre?: number }
+> = {
+  // quick and accurate for its size: it acts between Pusher S and Trippy
+  // and usually connects, so the first fight is not toothless
+  imp: { name: "Spore Imp", bias: 0.86, tint: "#6e3d4a", agi: 14, pre: 10 },
   spore: { name: "Fungal Spore", bias: 0.72, tint: "#5b4a8a" },
   "fungal-beast": { name: "Fungal Beast", mini: true, bias: 2.15, tint: "#3f6b45" },
   frog: { name: "Venom Frog", bias: 1, tint: "#2f6b45" },
@@ -155,7 +160,9 @@ export const ORDER: RegionId[] = ["forest", "pond", "grass", "castle"];
 
 export const ENCOUNTERS: Record<RegionId, Encounter[]> = {
   forest: [
-    { id: "f-imps", x: 4.4, z: -2, foes: [{ kind: "imp", level: 4 }, { kind: "imp", level: 3 }] },
+    // three imps (GDD: forest groups of 1-3): two died to the party's first
+    // round before ever acting, so the first fight dealt the party 0 damage
+    { id: "f-imps", x: 4.4, z: -2, foes: [{ kind: "imp", level: 5 }, { kind: "imp", level: 4 }, { kind: "imp", level: 4 }] },
     { id: "f-spore", x: -4.2, z: -18, foes: [{ kind: "spore", level: 5 }, { kind: "imp", level: 5 }] },
     { id: "f-beast", x: 4.6, z: -24, foes: [{ kind: "fungal-beast", level: 8 }] },
   ],
