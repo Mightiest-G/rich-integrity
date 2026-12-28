@@ -71,21 +71,29 @@ export function playAct(who: string, clip: string, ms: number, target?: [number,
 }
 
 // Pusher's basic Attack: five Mixamo cuts (pusher.glb Slash1-5), played in place
-// at sword reach after a run-in, then a run back. ms from each clip's start;
+// at sword reach after a run-in, then a run back. ms from each cut's start;
 // `contact` is the blade's fastest point (damage + FX), `trail` the cut itself,
-// `mult` this hit's share of one normal attack. Slash1 opens with a Guard
-// blend-in, Slash5 ends with a blend-out to Idle.
+// `mult` this hit's share of one normal attack, `link` how many ms before the
+// previous cut's slot ends this one starts, `blend` the seconds the scene's
+// inertial join blend takes to decay into this cut (see scene.tsx: the cuts
+// are separate Mixamo clips whose end/start poses differ by up to ~140deg at
+// the hips, so a plain crossfade whip-snaps; the join is an offset decay).
+// Slash2 is the worst join (Slash1 ends facing +65deg, Slash2 starts at
+// -76deg and spins through the antipode, which flips any crossfade path), so
+// it starts 118ms early and its wind-up plays at 0.75x (scene.tsx warp):
+// contact still lands at the same absolute time as the old string, and its
+// `dur`/`contact`/`trail` below already include that stretch.
 export const PUSHER_COMBO = [
-  { clip: "Slash1", dur: 875, contact: 562, trail: [500, 625], mult: 0.15 },
-  { clip: "Slash2", dur: 750, contact: 354, trail: [125, 500], mult: 0.15 },
-  { clip: "Slash3", dur: 667, contact: 354, trail: [292, 417], mult: 0.2 },
-  { clip: "Slash4", dur: 917, contact: 646, trail: [583, 708], mult: 0.2 },
-  { clip: "Slash5", dur: 2333, contact: 938, trail: [917, 1042], mult: 0.3 },
+  { clip: "Slash1", dur: 875, contact: 562, trail: [500, 625], mult: 0.15, link: 60, blend: 0.3 },
+  { clip: "Slash2", dur: 868, contact: 472, trail: [167, 599], mult: 0.15, link: 178, blend: 0.5 },
+  { clip: "Slash3", dur: 667, contact: 354, trail: [292, 417], mult: 0.2, link: 60, blend: 0.34 },
+  { clip: "Slash4", dur: 917, contact: 646, trail: [583, 708], mult: 0.2, link: 60, blend: 0.4 },
+  { clip: "Slash5", dur: 2333, contact: 938, trail: [917, 1042], mult: 0.3, link: 60, blend: 0.45 },
 ] as const;
-/** the next cut starts this many ms before the previous clip ends */
-export const PUSHER_COMBO_LINK = 60;
 /** start (ms) of each cut within the string, and the string's length */
-export const PUSHER_COMBO_AT = PUSHER_COMBO.map((_, i) => PUSHER_COMBO.slice(0, i).reduce((a, h) => a + h.dur - PUSHER_COMBO_LINK, 0));
+export const PUSHER_COMBO_AT = PUSHER_COMBO.map((_, i) =>
+  PUSHER_COMBO.slice(0, i).reduce((a, h, j) => a + h.dur - PUSHER_COMBO[j + 1].link, 0),
+);
 export const PUSHER_COMBO_MS = PUSHER_COMBO_AT[4] + PUSHER_COMBO[4].dur;
 /** the 180deg turn before the run back and the one on arrival each take this long (ms): she
  *  pivots in place on Idle feet, then runs, so nothing skates and nothing whips round in 2-3 frames */

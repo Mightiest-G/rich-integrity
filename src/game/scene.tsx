@@ -1985,6 +1985,7 @@ const smooth01 = (x: number) => {
 };
 
 const UP = new THREE.Vector3(0, 1, 0);
+const IDENTITY_Q = new THREE.Quaternion();
 const AX_X = new THREE.Vector3(1, 0, 0);
 const AX_Y = new THREE.Vector3(0, 1, 0);
 const AX_Z = new THREE.Vector3(0, 0, 1);
@@ -2233,6 +2234,76 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
     for (const x of boneCache) {
       if (x.b.quaternion.equals(x.last)) x.b.quaternion.copy(x.base);
       else x.base.copy(x.b.quaternion);
+    }
+  });
+  // Inertial join blend for Pusher's Slash1-5 string. The five cuts are
+  // separate Mixamo clips: each ends in a follow-through pose up to ~140deg
+  // (hips) away from the next cut's wind-up pose, and the spin cuts rotate
+  // through the antipode of the previous pose, so a mixer crossfade flips
+  // its slerp path mid-join and whip-snaps the whole body in one frame
+  // (measured ~160deg in a single frame at Slash1->Slash2 with the old
+  // 0.12s crossfade; a longer crossfade only shrinks the flip). Instead the
+  // mixer hard-switches and this layer decays a per-bone pose offset:
+  // output = slerp(offset, identity, ease(u)) * clipPose, where offset is
+  // captured at the switch so the first frame is exactly the previous pose
+  // and the offset unwinds along a fixed axis into the new cut. No path
+  // flip, contact poses land pure (offset is ~gone by each contact), and
+  // join angular speeds stay in the clips' own range. Only bones the combo
+  // clips actually key are blended; coat/hair/twist bones stay procedural.
+  const blendBones = useMemo(() => {
+    if (who !== "pusher") return [];
+    const keyed = new Set<string>();
+    for (const c of clips) {
+      if (comboIndex(c.name) < 0) continue;
+      for (const tr of c.tracks) keyed.add(tr.name.slice(0, tr.name.lastIndexOf(".")));
+    }
+    return boneCache.map((x) => x.b).filter((b) => keyed.has(b.name));
+  }, [boneCache, clips, who]);
+  const blendSnap = useRef(new Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>());
+  const joinBlend = useRef<{
+    seq: number;
+    start: number;
+    dur: number;
+    off: Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>;
+  } | null>(null);
+  useFrame(() => {
+    if (who !== "pusher" || !blendBones.length) return;
+    const act = sim.act.pusher;
+    const ci = comboIndex(playing.current);
+    // arm on the first frame the mixer is actually playing the new cut
+    // (playing.current flips in the switch layer below, after the mixer ran)
+    if (ci >= 0 && act && act.clip === playing.current && joinBlend.current?.seq !== act.seq) {
+      const off = new Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>();
+      for (const b of blendBones) {
+        const s = blendSnap.current.get(b);
+        if (!s) continue;
+        off.set(b, { q: s.q.clone().multiply(b.quaternion.clone().invert()), p: s.p.clone() });
+      }
+      joinBlend.current = { seq: act.seq, start: sim.clock, dur: PUSHER_COMBO[ci].blend, off };
+    }
+    const jb = joinBlend.current;
+    if (jb && ci >= 0) {
+      const u = THREE.MathUtils.clamp((sim.clock - jb.start) / jb.dur, 0, 1);
+      // trapezoid-velocity ease: near-linear decay (lowest peak angular
+      // speed) with softened ends so the unwind neither jerks in nor stops dead
+      const a = 0.18;
+      const e = u < a ? (u * u) / (2 * a * (1 - a)) : u > 1 - a ? 1 - ((1 - u) * (1 - u)) / (2 * a * (1 - a)) : (u - a / 2) / (1 - a);
+      if (e < 1) {
+        for (const b of blendBones) {
+          const o = jb.off.get(b);
+          if (!o) continue;
+          b.quaternion.premultiply(o.q.clone().slerp(IDENTITY_Q, e));
+          b.position.lerpVectors(o.p, b.position, e);
+        }
+      } else joinBlend.current = null;
+    } else if (ci < 0) joinBlend.current = null;
+    // snapshot this frame's pre-procedural pose: the next join starts from it
+    for (const b of blendBones) {
+      const s = blendSnap.current.get(b);
+      if (s) {
+        s.q.copy(b.quaternion);
+        s.p.copy(b.position);
+      } else blendSnap.current.set(b, { q: b.quaternion.clone(), p: b.position.clone() });
     }
   });
   const fired = useRef(0);
@@ -2522,10 +2593,12 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
       }
     }
     // The head stays on the neck while walking. Holding it in world space
-    // made it float behind the body like it was wired up.
+    // made it float behind the body like it was wired up. The lag is also
+    // off during Pusher's combo: the cuts spin the whole body, and holding
+    // the head back against that spin only twists the neck.
     if (sec.head) {
       const cur = sec.head.getWorldQuaternion(new THREE.Quaternion());
-      if (st.moveW >= 0.45) st.headQ = cur.clone();
+      if (st.moveW >= 0.45 || comboW.current > 0.5) st.headQ = cur.clone();
       else {
         if (!st.headQ || dt === 0) st.headQ = cur.clone();
         else {
@@ -2873,6 +2946,14 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
       const speed = comboRunning ? COMBO_RUN_SPEED : Math.abs(sim.speed);
       if (a && stride && a.isRunning()) a.timeScale = THREE.MathUtils.clamp((speed * a.getClip().duration) / stride, 0.3, 4.5);
     }
+    // Slash2's wind-up plays at 0.75x so the join blend has time to unwind
+    // before contact (see PUSHER_COMBO in sim.ts); a gentle catch-up after
+    // contact keeps the rest of the string on schedule
+    if (who === "pusher" && playing.current === "Slash2" && actions.Slash2) {
+      const act = sim.act.pusher;
+      const elapsed = act?.clip === "Slash2" ? sim.clock - act.start / 1000 : 1;
+      actions.Slash2.timeScale = elapsed < PUSHER_COMBO[1].contact / 1000 ? 0.75 : 1.15;
+    }
     const want = pickClip(who);
     const seq = sim.act[who]?.seq ?? 0;
     const recue = seq !== lastSeq.current && want === sim.act[who]?.clip;
@@ -2883,15 +2964,20 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
     const prev = playing.current !== want ? actions[playing.current] : undefined;
     const loop = LOOP_CLIPS.has(want);
     const loco = (n: string) => n === "Walk" || n === "Run";
+    // Pusher's combo cuts hard-switch in the mixer; the inertial join blend
+    // above owns the transition (a crossfade here whip-snaps, see there)
+    const comboJoin = who === "pusher" && comboIndex(want) >= 0;
     // longer blends between the looping states, short ones into attacks
     const fade = !loop ? 0.12 : !LOOP_CLIPS.has(playing.current) ? 0.28 : loco(want) && loco(playing.current) ? 0.25 : 0.3;
     next.reset();
+    next.timeScale = want === "Slash2" ? 0.75 : 1;
     next.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
     next.clampWhenFinished = !loop;
     // walk <-> run start in step: same phase of the cycle, so feet don't pop
     if (prev && loco(want) && loco(playing.current)) next.time = (prev.time / prev.getClip().duration) * next.getClip().duration;
     next.play();
-    if (prev) prev.crossFadeTo(next, fade, false);
+    if (comboJoin) prev?.stop();
+    else if (prev) prev.crossFadeTo(next, fade, false);
     else next.fadeIn(fade);
     playing.current = want;
     clipNow[who] = want;
@@ -2945,27 +3031,35 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
     const spd = Math.hypot(vel.x, vel.z) / dt;
     const k = 1 - Math.exp(-dt * 5);
     st.drag += (Math.min(0.7, spd * 0.11) - st.drag) * k;
-    const fwd = new THREE.Vector3(-Math.sin(sim.yaw), 0, -Math.cos(sim.yaw));
-    const right = new THREE.Vector3(Math.cos(sim.yaw), 0, -Math.sin(sim.yaw));
+    // cloth axes follow the model itself, not the explore yaw: in battle she
+    // faces the foe (comboYaw), and sim.yaw would pitch the coat sideways
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(scene.getWorldQuaternion(new THREE.Quaternion())).setY(0);
+    if (fwd.lengthSq() < 1e-6) fwd.set(-Math.sin(sim.yaw), 0, -Math.cos(sim.yaw));
+    fwd.normalize();
+    const right = new THREE.Vector3().crossVectors(fwd, UP);
     let split = 0;
     if (c.lFoot && c.rFoot) {
       split = c.lFoot.getWorldPosition(new THREE.Vector3()).sub(c.rFoot.getWorldPosition(new THREE.Vector3())).dot(fwd);
     }
     st.sway += (Math.max(-0.28, Math.min(0.28, split * 0.85)) - st.sway) * (1 - Math.exp(-dt * 8));
     const flutter = Math.sin(sim.clock * 6.5) * (0.02 + Math.min(0.05, spd * 0.008));
-    const pitch = st.drag + flutter;
+    // during the combo the feet spin in place, so foot-split sway is noise,
+    // not gait: damp the procedural cloth rather than let it fight the cuts
+    const amp = 1 - 0.55 * comboW.current;
+    const pitch = (st.drag + flutter) * amp;
+    const sway = st.sway * amp;
     const coatAmp = [1, 1, 1.25, 1.25];
     const coatSide = [1, -1, 1, -1];
     c.coat.forEach((b, i) => {
       const q = new THREE.Quaternion().setFromAxisAngle(right, pitch * coatAmp[i]);
-      q.multiply(new THREE.Quaternion().setFromAxisAngle(fwd, coatSide[i] * (0.12 + st.sway)));
+      q.multiply(new THREE.Quaternion().setFromAxisAngle(fwd, coatSide[i] * (0.12 + sway)));
       rotateWorld(b, q);
     });
     const hairAmp = [1.1, 1.1, 1.6, 0.35, 1.35];
     const hairSide = [1, -1, 0, 0, 0];
     c.hair.forEach((b, i) => {
       const q = new THREE.Quaternion().setFromAxisAngle(right, Math.min(0.65, pitch * hairAmp[i] * 0.85));
-      if (hairSide[i]) q.multiply(new THREE.Quaternion().setFromAxisAngle(fwd, hairSide[i] * st.sway * 1.6));
+      if (hairSide[i]) q.multiply(new THREE.Quaternion().setFromAxisAngle(fwd, hairSide[i] * sway * 1.6));
       rotateWorld(b, q);
     });
     // Wrist roll only: the twist bones sit on the forearm and should follow
