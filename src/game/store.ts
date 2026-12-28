@@ -284,9 +284,35 @@ function uiLater(fn: () => void, ms: number) {
 }
 
 function clearTimers() {
+  clearWallTimers();
+  clearSimTimers();
+}
+
+/** Wall-clock timers only. Pausing uses this, NOT clearTimers(): the sim
+ *  timers carry Pusher's remaining combo cuts and the turn hold, and the
+ *  sim clock freezes while paused (scene Driver), so the string resumes
+ *  exactly where it stopped instead of cancelling its remaining hits. */
+function clearWallTimers() {
   timers.forEach((t) => window.clearTimeout(t));
   timers = [];
-  clearSimTimers();
+}
+
+/** The live QTE reaction window for one prompt (qteSeq). Pausing captures
+ *  the remaining time and resuming spends only that remainder — the old
+ *  remount-restarts-the-window behaviour let a player pause on every
+ *  prompt, read the digit at leisure, and resume with a fresh window. */
+let qteWindow: {
+  seq: number;
+  deadline: number;
+  remaining: number | null;
+  frames0: number;
+  framesElapsed: number;
+} | null = null;
+
+function pauseQteWindow() {
+  if (!qteWindow || qteWindow.remaining !== null) return;
+  qteWindow.remaining = Math.max(0, qteWindow.deadline - Date.now());
+  qteWindow.framesElapsed = sim.frames - qteWindow.frames0;
 }
 
 function freshParty(flags: Flags): Record<HeroId, HeroState> {
@@ -731,6 +757,7 @@ export const useGame = create<GameStore>((set, get) => {
   }
 
   function successChain() {
+    qteWindow = null;
     clearTimers();
     const s = get();
     const chain = Math.min(5, s.chain + 1);
@@ -750,6 +777,7 @@ export const useGame = create<GameStore>((set, get) => {
   }
 
   function failChain() {
+    qteWindow = null;
     clearTimers();
     if (get().phase !== "qte") return;
     pushLog("The chain breaks.");
@@ -970,7 +998,8 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           s.phase === "explore" || s.phase === "choose" || s.phase === "enemy" ||
           s.phase === "qte" || s.phase === "fieldqte"
         ) {
-          clearTimers();
+          pauseQteWindow();
+          clearWallTimers();
           regroupHold.cancel();
           set({ phase: "pause", pausedFrom: s.phase, autoPaused: true });
         }
@@ -982,8 +1011,11 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       if (s.phase === "pause") {
         const back = s.pausedFrom;
         set({ phase: back });
-        if (back === "enemy") later(() => get().phase === "enemy" && (holdDone ? holdDone() : runEnemy()), 400);
-        // qte: the remounted prompt calls qteShown() and restarts the window
+        // A held combo (holdDone) resumes on the sim clock by itself;
+        // only a plain enemy turn needs its wall timer re-armed.
+        if (back === "enemy" && !holdDone) later(() => get().phase === "enemy" && runEnemy(), 400);
+        // qte: the remounted prompt calls qteShown(), which spends only
+        // the time that was left when the tab hid
       }
     },
     assetsGate: freshAssetGate(),
@@ -1050,21 +1082,36 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     qteShown: (seq) => {
       const s = get();
       if (seq !== qteSeq || (s.phase !== "qte" && s.phase !== "fieldqte")) return;
-      clearTimers();
+      // One window per prompt: a remount/re-render of the same prompt
+      // must not reset it, and a resume after pause spends only the
+      // remainder captured by pauseQteWindow().
+      if (qteWindow?.seq === seq && qteWindow.remaining === null) return;
+      clearWallTimers();
+      const resumed = qteWindow?.seq === seq ? qteWindow : null;
+      const windowMs = resumed ? (resumed.remaining ?? 0) : qteWindowMs(s.qteExtended);
       // the window is QTE_MS of wall clock AND at least QTE_FRAMES painted
       // frames, so at 1-2 FPS the prompt still stays up for several seconds
-      const f0 = sim.frames;
+      const framesElapsed = resumed ? resumed.framesElapsed : 0;
+      qteWindow = {
+        seq,
+        deadline: Date.now() + windowMs,
+        remaining: null,
+        frames0: sim.frames - framesElapsed,
+        framesElapsed,
+      };
       const expire = () => {
         const now = get();
-        if (seq !== qteSeq) return;
-        if (sim.frames - f0 < QTE_FRAMES) {
+        if (seq !== qteSeq || qteWindow?.seq !== seq) return;
+        if (sim.frames - qteWindow.frames0 < QTE_FRAMES) {
+          qteWindow.deadline = Date.now() + 150;
           later(expire, 150);
           return;
         }
+        qteWindow = null;
         if (now.phase === "qte") failChain();
         else if (now.phase === "fieldqte") failField(now.field?.id ?? "");
       };
-      later(expire, qteWindowMs(s.qteExtended));
+      later(expire, windowMs);
     },
     field: null,
     shield: 0,
@@ -1121,6 +1168,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       clearTimers();
       // a combo hold left over from a paused fight must not resume into the loaded game (v3.1)
       holdDone = null;
+      qteWindow = null;
       applySave(save);
       set({
         saveMenu: null,
@@ -1418,13 +1466,18 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         click();
         const back = s.pausedFrom;
         set({ phase: back, autoPaused: false });
-        if (back === "enemy") later(() => get().phase === "enemy" && (holdDone ? holdDone() : runEnemy()), 400);
-        // qte: the remounted prompt calls qteShown() and restarts the window
+        // A held combo (holdDone) resumes on the sim clock by itself —
+        // calling it here used to finish the turn and cancel the
+        // remaining cuts. Only a plain enemy turn re-arms its timer.
+        if (back === "enemy" && !holdDone) later(() => get().phase === "enemy" && runEnemy(), 400);
+        // qte: the remounted prompt calls qteShown(), which spends only
+        // the time that was left when the menu opened
         return;
       }
       if (s.phase === "explore" || s.phase === "choose" || s.phase === "enemy" || s.phase === "qte" || s.phase === "fieldqte") {
         click();
-        clearTimers();
+        pauseQteWindow();
+        clearWallTimers();
         regroupHold.cancel();
         set({ phase: "pause", pausedFrom: s.phase, autoPaused: false });
       }
@@ -1461,6 +1514,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       click();
       clearTimers();
       holdDone = null;
+      qteWindow = null;
       regroupHold.cancel();
       set({ phase: "title", fighters: [], talk: [], saveMenu: null, saveConfirm: null });
     },
@@ -1473,6 +1527,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       const found = newestSave();
       clearTimers();
       holdDone = null;
+      qteWindow = null;
       regroupHold.cancel();
       if (!found) {
         get().start(get().dose);
@@ -1783,6 +1838,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       }
       if (s.phase === "fieldqte" && s.field) {
         click();
+        qteWindow = null;
         if (digit !== s.field.digit) {
           clearTimers();
           failField(s.field.id);

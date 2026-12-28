@@ -1,23 +1,34 @@
-// Rich Integrity offline app shell (Dec 28 third playtest).
+// Rich Integrity offline app shell (Dec 28 fourth playtest).
 //
 // Strategy:
+// - The shell cache is versioned per build: vite.config.ts stamps
+//   __RI_BUILD__ in dist/sw.js with a hash of the build's asset names,
+//   so every deploy installs a fresh shell cache and activation
+//   deletes the old generations. (Fixed cache names + a cache-first
+//   manifest meant the manifest/icons could stay stale forever.)
 // - Install: precache the document, manifest and icons, plus the hashed
-//   /assets/* files the document references (parsed out of the HTML, since
-//   their names change every build), so a first online visit leaves a
-//   complete shell behind.
-// - Navigations: network-first (a new deploy is picked up immediately),
-//   falling back to the cached shell when offline.
-// - Same-origin static files (hashed assets, icons, favicon): cache-first;
-//   the hashes make them immutable.
+//   /assets/* files the document references (parsed out of the HTML,
+//   since their names change every build), so a first online visit
+//   leaves a complete shell behind.
+// - Navigations and the manifest: network-first (a new deploy is picked
+//   up immediately), falling back to the cached copy when offline.
+// - Same-origin static files (hashed assets, icons, favicon): cache-first
+//   into the versioned shell cache; the hashes make them immutable and
+//   old generations are pruned on activation.
 // - Game files on the R2 asset origin (models, audio, decoder) and the
-//   Google Fonts files: cache-first runtime caching, so regions and tracks
-//   already fetched keep working offline. Versioned URLs (?v=) keep this
-//   from serving stale models after an asset bump.
-// - Everything else (the Grok extensions script, analytics, POSTs, range
-//   requests) goes straight to the network untouched.
+//   Google Fonts files: cache-first runtime caching in a stable cache,
+//   so regions and tracks already fetched keep working offline across
+//   deploys. Versioned URLs (?v=) keep this from serving stale models
+//   after an asset bump.
+// - Audio range requests are answered 206 from the cached full file
+//   (fetching and caching it whole first when needed) instead of
+//   bypassing the cache, which broke offline playback.
+// - Everything else (the Grok extensions script, analytics, POSTs)
+//   goes straight to the network untouched.
 "use strict";
 
-var SHELL_CACHE = "ri-shell-v1";
+var BUILD = "__RI_BUILD__";
+var SHELL_CACHE = "ri-shell-" + BUILD;
 var RUNTIME_CACHE = "ri-runtime-v1";
 var ASSET_ORIGIN = "https://pub-f6609787affe4c598971d5246cd95af5.r2.dev";
 var PRECACHE = [
@@ -71,7 +82,40 @@ self.addEventListener("install", function (event) {
                     urls.map(function (url) {
                       return cache.add(url);
                     }),
-                  );
+                  ).then(function () {
+                    // Route chunks are referenced from inside the entry
+                    // bundle, not the HTML; follow one level so the
+                    // offline shell can actually boot.
+                    var chunks = [];
+                    return Promise.allSettled(
+                      urls
+                        .filter(function (url) {
+                          return url.endsWith(".js");
+                        })
+                        .map(function (url) {
+                          return fetch(url)
+                            .then(function (r) {
+                              return r.text();
+                            })
+                            .then(function (js) {
+                              var cre = /assets\/[\w.-]+\.(?:js|css|wasm)/g;
+                              var cm;
+                              while ((cm = cre.exec(js)) !== null) {
+                                var chunk = "/" + cm[0];
+                                if (urls.indexOf(chunk) === -1 && chunks.indexOf(chunk) === -1) {
+                                  chunks.push(chunk);
+                                }
+                              }
+                            });
+                        }),
+                    ).then(function () {
+                      return Promise.allSettled(
+                        chunks.map(function (url) {
+                          return cache.add(url);
+                        }),
+                      );
+                    });
+                  });
                 });
               });
             })
@@ -94,7 +138,9 @@ self.addEventListener("activate", function (event) {
         return Promise.all(
           names
             .filter(function (name) {
-              return name !== SHELL_CACHE && name !== RUNTIME_CACHE;
+              // Old shell generations (including the fixed-name v1) go;
+              // the runtime cache of models/audio survives deploys.
+              return name.indexOf("ri-shell-") === 0 && name !== SHELL_CACHE;
             })
             .map(function (name) {
               return caches.delete(name);
@@ -111,46 +157,120 @@ self.addEventListener("message", function (event) {
   if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
 });
 
-function isCacheFirst(url) {
+function isManifest(url) {
+  return (
+    url.origin === self.location.origin &&
+    (url.pathname === "/__grok/manifest.webmanifest" || url.pathname === "/__grok/manifest.json")
+  );
+}
+
+function cacheNameFor(url) {
   if (url.origin === self.location.origin) {
-    return (
+    if (
       url.pathname.indexOf("/assets/") === 0 ||
-      url.pathname.indexOf("/__grok/") === 0 ||
+      url.pathname.indexOf("/__grok/icon-") === 0 ||
       url.pathname === "/favicon.svg"
-    );
+    ) {
+      return SHELL_CACHE;
+    }
+    return null;
   }
-  if (url.origin === ASSET_ORIGIN) return true;
-  return url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
+  if (url.origin === ASSET_ORIGIN) return RUNTIME_CACHE;
+  if (url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com") {
+    return RUNTIME_CACHE;
+  }
+  return null;
+}
+
+function networkFirst(request, cacheKey) {
+  return fetch(request)
+    .then(function (response) {
+      cachePut(SHELL_CACHE, cacheKey || request, response);
+      return response;
+    })
+    .catch(function () {
+      return caches.match(cacheKey || request, { ignoreSearch: true }).then(function (cached) {
+        if (cached) return cached;
+        return caches.match(request, { ignoreSearch: true });
+      });
+    });
+}
+
+/* Media elements ask for byte ranges. Answer from the full cached copy
+   (fetching and caching the whole file first when needed) so audio
+   works offline instead of bypassing the cache entirely. */
+function rangeFromCache(request, cacheName) {
+  return caches.open(cacheName).then(function (cache) {
+    return cache.match(request.url, { ignoreSearch: true }).then(function (full) {
+      if (full) return full;
+      return fetch(request.url).then(function (res) {
+        if (!res.ok) return res;
+        cache.put(request.url, res.clone()).catch(function () {});
+        return res;
+      });
+    });
+  }).then(function (full) {
+    if (!full.ok && full.type !== "opaque") return full;
+    return full.arrayBuffer().then(function (buf) {
+      var type = full.headers.get("Content-Type") || "application/octet-stream";
+      var m = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") || "");
+      if (!m) {
+        return new Response(buf, {
+          status: 200,
+          headers: {
+            "Content-Type": type,
+            "Accept-Ranges": "bytes",
+            "Content-Length": String(buf.byteLength),
+          },
+        });
+      }
+      var start = m[1] === "" ? Math.max(0, buf.byteLength - Number(m[2] || 0)) : Number(m[1]);
+      var end =
+        m[1] === "" || m[2] === "" ? buf.byteLength - 1 : Math.min(Number(m[2]), buf.byteLength - 1);
+      if (start > end || start >= buf.byteLength) {
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": "bytes */" + buf.byteLength },
+        });
+      }
+      var slice = buf.slice(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          "Content-Type": type,
+          "Accept-Ranges": "bytes",
+          "Content-Range": "bytes " + start + "-" + end + "/" + buf.byteLength,
+          "Content-Length": String(slice.byteLength),
+        },
+      });
+    });
+  });
 }
 
 self.addEventListener("fetch", function (event) {
   var request = event.request;
   if (request.method !== "GET") return;
-  if (request.headers.get("range")) return;
   var url = new URL(request.url);
 
   if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then(function (response) {
-          cachePut(SHELL_CACHE, "/", response);
-          return response;
-        })
-        .catch(function () {
-          return caches.match("/", { ignoreSearch: true }).then(function (cached) {
-            return cached || caches.match(request, { ignoreSearch: true });
-          });
-        }),
-    );
+    event.respondWith(networkFirst(request, "/"));
     return;
   }
-
-  if (!isCacheFirst(url)) return;
+  if (isManifest(url)) {
+    event.respondWith(networkFirst(request));
+    return;
+  }
+  var cacheName = cacheNameFor(url);
+  if (!cacheName) return;
+  if (request.headers.get("range")) {
+    event.respondWith(rangeFromCache(request, cacheName));
+    return;
+  }
   event.respondWith(
     caches.match(request).then(function (cached) {
       if (cached) return cached;
       return fetch(request).then(function (response) {
-        cachePut(RUNTIME_CACHE, request, response);
+        cachePut(cacheName, request, response);
         return response;
       });
     }),

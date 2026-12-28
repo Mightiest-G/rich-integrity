@@ -4627,8 +4627,13 @@ function Driver() {
   }, [gl]);
   useOrbitInput();
   useFrame((_, delta) => {
-    sim.clock = advanceClock(sim.clock, Math.min(delta, 0.25) * sim.timeScale);
-    tickSimTimers();
+    // Pause freezes the sim clock (and its timers with it): Pusher's
+    // combo string, act clips and FX hold mid-pose and resume where
+    // they stopped, instead of the remaining cuts being cancelled.
+    if (useGame.getState().phase !== "pause") {
+      sim.clock = advanceClock(sim.clock, Math.min(delta, 0.25) * sim.timeScale);
+      tickSimTimers();
+    }
     // combo contact FX: the sim timers just above emit the contact event in the same tick that applies the
     // damage and spawns the damage number. Consume it here, right after tickSimTimers, so flash / ring /
     // sparks are queued (at full size, see fx.tsx `full`) before BattleFx draws this frame.

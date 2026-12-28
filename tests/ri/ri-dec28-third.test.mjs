@@ -205,7 +205,7 @@ test("service worker: install precaches shell + hashed assets; offline navigatio
   let installed;
   handlers.install({ waitUntil: (p) => (installed = p) });
   await installed;
-  const shell = stores.get("ri-shell-v1");
+  const shell = stores.get("ri-shell-__RI_BUILD__"); // per-build versioned (fourth playtest); stamped in dist
   assert.ok(shell.has("/"), "document precached");
   assert.ok(shell.has("/__grok/manifest.webmanifest"), "manifest precached");
   assert.ok(shell.has("/__grok/icon-512.png"), "icon precached");

@@ -1,4 +1,5 @@
-import { readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
@@ -145,6 +146,37 @@ function authPopupPlugin(): Plugin {
 // `0.0.0.0:8080` is the live-preview contract — don't change host/port.
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
+/**
+ * Stamp the service worker with a per-build version (fourth playtest):
+ * dist/sw.js ships with a __RI_BUILD__ placeholder; replacing it with a
+ * hash of the build's hashed asset names makes every deploy a new SW
+ * with a fresh shell cache, and activation prunes the old generations.
+ * Runs in closeBundle, after Nitro has written the output directory.
+ */
+function swBuildVersionPlugin(): Plugin {
+  return {
+    name: "rich-integrity:sw-build-version",
+    apply: "build",
+    closeBundle() {
+      for (const dir of ["dist", ".vercel/output/static"]) {
+        const swPath = join(dir, "sw.js");
+        if (!existsSync(swPath)) continue;
+        const assetsDir = join(dir, "assets");
+        const names = existsSync(assetsDir) ? readdirSync(assetsDir).sort() : [];
+        const sw = readFileSync(swPath, "utf8");
+        if (!sw.includes("__RI_BUILD__")) continue;
+        const version = createHash("sha256")
+          .update(names.join("\n"))
+          .update(sw)
+          .digest("hex")
+          .slice(0, 12);
+        writeFileSync(swPath, sw.replaceAll("__RI_BUILD__", version));
+        console.log(`[sw] build version ${version} (${names.length} assets) -> ${swPath}`);
+      }
+    },
+  };
+}
+
 export default defineConfig(({ command, isPreview }) => ({
   server: {
     host: "0.0.0.0",
@@ -165,6 +197,7 @@ export default defineConfig(({ command, isPreview }) => ({
     appEnvPlugin(),
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.
     grokPwaPlugin(),
+    swBuildVersionPlugin(),
     tailwindcss(),
     tanstackStart(),
     ...(command === "build" || isPreview
