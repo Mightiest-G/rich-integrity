@@ -123,9 +123,11 @@ const PUSHER_URL = "/models/pusher.glb?v=24";
 const TRIPPY_V2_URL = "/models/trippy_v2.glb?v=3";
 const GUN_URL = "/models/gun.glb?v=1";
 const SWORD_URL = "/models/sword.glb?v=4";
+/** first-fight enemy model (the imps); gated like the party, see assetGate.ts */
+const IMP_URL = "/models/squirrel.glb?v=3";
 const ESMERALDA_URL = "/models/esmeralda.glb?v=2";
 const WALTER_URL = "/models/walter.glb?v=2";
-const PARTY_GLB = [WARDEN_URL, PUSHER_URL, TRIPPY_V2_URL, GUN_URL, SWORD_URL] as const;
+const PARTY_GLB = [WARDEN_URL, PUSHER_URL, TRIPPY_V2_URL, GUN_URL, SWORD_URL, IMP_URL] as const;
 /** critical assets behind the Start/timer gate, one probe each */
 const CRITICAL_GLB: { id: CriticalAssetId; url: string; label: string }[] = [
   { id: "warden", url: WARDEN_URL, label: "Warden" },
@@ -133,6 +135,7 @@ const CRITICAL_GLB: { id: CriticalAssetId; url: string; label: string }[] = [
   { id: "trippy", url: TRIPPY_V2_URL, label: "Trippy" },
   { id: "gun", url: GUN_URL, label: "gun" },
   { id: "sword", url: SWORD_URL, label: "sword" },
+  { id: "imp", url: IMP_URL, label: "Spore Imp" },
 ];
 const ESMERALDA_NEAR = 5.6;
 
@@ -4338,7 +4341,7 @@ function Trippy() {
 }
 
 const FOE_URL: Record<string, string> = {
-  imp: "/models/squirrel.glb?v=3",
+  imp: IMP_URL,
   spore: "/models/squirrel.glb?v=3",
   minion: "/models/squirrel.glb?v=3",
   "fungal-beast": "/models/bull.glb?v=3",
@@ -4664,9 +4667,12 @@ function Driver() {
       phaseWas.current = s.phase;
     }
     // The watch is wall-clock time: don't feed it the 50ms physics clamp, or it
-    // runs slow on any device under 20fps. Cap at 1s so a backgrounded tab
-    // (rAF paused) doesn't dump a huge chunk on resume.
-    s.tick(Math.min(delta, 1));
+    // runs slow on any device under 20fps. A frame longer than a second is a
+    // resume from a hidden/backgrounded tab (rAF paused), not play time:
+    // charge it nothing instead of dumping a capped chunk on resume. The
+    // visibility handler also auto-pauses, so this is the belt to its braces
+    // (window blur without a visibility change takes the same path).
+    s.tick(delta > 1 ? 0 : delta);
     if (s.phase !== "pause") {
       let gx = 0;
       let gy = 0;

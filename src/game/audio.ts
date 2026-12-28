@@ -7,8 +7,60 @@ let filter: BiquadFilterNode | null = null;
 let musicMaster: GainNode | null = null;
 let ambienceMaster: GainNode | null = null;
 let sfxGain: GainNode | null = null;
-let muted = false;
 let desiredBed = "title";
+
+// Music (file tracks, ambience, synth bed) and sound effects mute
+// separately and persist across visits (Dec 28 third playtest: one
+// session-only mute meant re-muting every load, and no way to keep the
+// QTE cue while silencing the music, or the reverse).
+export const MUSIC_MUTED_KEY = "ri-music-muted";
+export const SFX_MUTED_KEY = "ri-sfx-muted";
+
+export type AudioPrefs = { musicMuted: boolean; sfxMuted: boolean };
+type PrefStorage = Pick<Storage, "getItem" | "setItem">;
+
+function prefStorage(st?: PrefStorage | null): PrefStorage | null {
+  if (st) return st;
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function loadAudioPrefs(st?: PrefStorage | null): AudioPrefs {
+  const s = prefStorage(st);
+  return {
+    musicMuted: s?.getItem(MUSIC_MUTED_KEY) === "1",
+    sfxMuted: s?.getItem(SFX_MUTED_KEY) === "1",
+  };
+}
+
+export function saveAudioPrefs(prefs: AudioPrefs, st?: PrefStorage | null): void {
+  const s = prefStorage(st);
+  try {
+    s?.setItem(MUSIC_MUTED_KEY, prefs.musicMuted ? "1" : "0");
+    s?.setItem(SFX_MUTED_KEY, prefs.sfxMuted ? "1" : "0");
+  } catch {
+    /* storage unavailable; the toggles still apply this session */
+  }
+}
+
+const initialPrefs = loadAudioPrefs();
+let musicMuted = initialPrefs.musicMuted;
+let sfxMuted = initialPrefs.sfxMuted;
+
+// A failed music/SFX file falls back to synth tones; that used to be
+// silent, so a broken asset origin sounded like the game. The store
+// registers a listener and announces the stand-in sound once.
+const fallbackListeners = new Set<(url: string) => void>();
+export function onAudioFallback(cb: (url: string) => void): () => void {
+  fallbackListeners.add(cb);
+  return () => fallbackListeners.delete(cb);
+}
+export function noteAudioFallback(url: string): void {
+  for (const cb of fallbackListeners) cb(url);
+}
 
 const AUDIO_V = 1;
 
@@ -115,7 +167,10 @@ function loadBuffer(url: string): Promise<AudioBuffer | null> {
         evictReady(url);
         return buf;
       })
-      .catch(() => null)
+      .catch(() => {
+        noteAudioFallback(url);
+        return null;
+      })
       .finally(() => {
         // Never cache a settled job: a failed fetch/decode used to pin a
         // resolved-null promise forever, so that sound could never retry.
@@ -189,12 +244,12 @@ function stopMusicFile() {
 }
 
 function duckBed() {
-  if (!ctx || !bedGain || muted) return;
+  if (!ctx || !bedGain || musicMuted) return;
   bedGain.gain.setTargetAtTime(1e-4, ctx.currentTime, 0.25);
 }
 
 function raiseBed(kind: string) {
-  if (!ctx || !bedGain || muted) return;
+  if (!ctx || !bedGain || musicMuted) return;
   bedGain.gain.setTargetAtTime(kind === "title" ? 0.012 : 0.02, ctx.currentTime, 0.2);
 }
 
@@ -277,50 +332,75 @@ export function unlockAudio() {
     bedGain.connect(ctx.destination);
     bed.start();
     musicMaster = ctx.createGain();
-    musicMaster.gain.value = 1;
+    musicMaster.gain.value = musicMuted ? 1e-4 : 1;
     musicMaster.connect(ctx.destination);
     ambienceMaster = ctx.createGain();
-    ambienceMaster.gain.value = 1;
+    ambienceMaster.gain.value = musicMuted ? 1e-4 : 1;
     ambienceMaster.connect(ctx.destination);
     sfxGain = ctx.createGain();
-    sfxGain.gain.value = muted ? 1e-4 : 0.62;
+    sfxGain.gain.value = sfxMuted ? 1e-4 : 0.62;
     sfxGain.connect(ctx.destination);
   }
-  if (ctx.state === "suspended") void ctx.resume();
-  if (!muted) applyBed(desiredBed);
+  if (ctx.state === "suspended" && !hiddenSuspended) void ctx.resume();
+  if (!musicMuted) applyBed(desiredBed);
 }
 
-export function setMuted(next: boolean) {
-  muted = next;
-  if (!ctx || !bedGain || !musicMaster || !ambienceMaster || !sfxGain) return;
+export function setMusicMuted(next: boolean) {
+  musicMuted = next;
+  saveAudioPrefs({ musicMuted, sfxMuted });
+  if (!ctx || !bedGain || !musicMaster || !ambienceMaster) return;
   const t = ctx.currentTime;
   if (next) {
     bedGain.gain.setTargetAtTime(1e-4, t, 0.1);
     musicMaster.gain.setTargetAtTime(1e-4, t, 0.1);
     ambienceMaster.gain.setTargetAtTime(1e-4, t, 0.1);
-    sfxGain.gain.setTargetAtTime(1e-4, t, 0.04);
     return;
   }
-  applyBed(desiredBed);
-  sfxGain.gain.setTargetAtTime(0.62, t, 0.05);
   musicMaster.gain.setTargetAtTime(1, t, 0.1);
   ambienceMaster.gain.setTargetAtTime(1, t, 0.1);
+  applyBed(desiredBed);
 }
 
-export function isMuted() {
-  return muted;
+export function setSfxMuted(next: boolean) {
+  sfxMuted = next;
+  saveAudioPrefs({ musicMuted, sfxMuted });
+  if (!ctx || !sfxGain) return;
+  sfxGain.gain.setTargetAtTime(next ? 1e-4 : 0.62, ctx.currentTime, 0.04);
+}
+
+export function isMusicMuted() {
+  return musicMuted;
+}
+
+export function isSfxMuted() {
+  return sfxMuted;
+}
+
+// Hidden tab: suspend the whole audio clock so music does not keep playing
+// (and QTE cues do not fire) into a tab nobody is watching. Only a resume
+// that pairs with our own suspend restarts it.
+let hiddenSuspended = false;
+export function suspendAudioForHidden() {
+  if (!ctx || ctx.state !== "running") return;
+  hiddenSuspended = true;
+  void ctx.suspend();
+}
+export function resumeAudioAfterHidden() {
+  if (!ctx || !hiddenSuspended) return;
+  hiddenSuspended = false;
+  if (ctx.state === "suspended") void ctx.resume();
 }
 
 export function setBed(kind: string) {
   desiredBed = kind;
-  if (!ctx || !bed || !bedGain || !filter || muted) return;
+  if (!ctx || !bed || !bedGain || !filter || musicMuted) return;
   applyBed(kind);
 }
 
 let liveSfx = 0;
 
 export function playSfx(name: string, fallback?: BlipKind, gain = 0.66, rate = 1) {
-  if (muted) return;
+  if (sfxMuted) return;
   if (!ctx || !sfxGain) return;
   const url = fileUrl(name);
   const cached = ready.get(url);
@@ -330,7 +410,7 @@ export function playSfx(name: string, fallback?: BlipKind, gain = 0.66, rate = 1
   }
   const audio = ctx;
   loadBuffer(url).then((buf) => {
-    if (muted || audio !== ctx) return;
+    if (sfxMuted || audio !== ctx) return;
     // Real file is primary. The synth blip is a load-failure fallback only —
     // firing it up front double-hits every first-time SFX (blip, then file).
     if (!buf) {
@@ -342,7 +422,7 @@ export function playSfx(name: string, fallback?: BlipKind, gain = 0.66, rate = 1
 }
 
 function spit(buf: AudioBuffer, gain: number, rate = 1) {
-  if (!ctx || !sfxGain || muted || liveSfx > 12) return;
+  if (!ctx || !sfxGain || sfxMuted || liveSfx > 12) return;
   liveSfx += 1;
   const src = ctx.createBufferSource();
   const g = ctx.createGain();
@@ -368,7 +448,9 @@ export function qteCueFreq(digit: number): number {
 }
 
 export function playQteCue(digit: number) {
-  if (!ctx || muted) return;
+  // The cue rides the SFX channel: muting music keeps the ears-only prompt,
+  // muting effects silences it (the aria-live announcement still fires).
+  if (!ctx || sfxMuted) return;
   const freq = qteCueFreq(digit);
   const o = ctx.createOscillator();
   const g = ctx.createGain();
@@ -384,7 +466,7 @@ export function playQteCue(digit: number) {
 }
 
 function blip(kind: BlipKind) {
-  if (!ctx || muted) return;
+  if (!ctx || sfxMuted) return;
   const o = ctx.createOscillator();
   const g = ctx.createGain();
   const now = ctx.currentTime;

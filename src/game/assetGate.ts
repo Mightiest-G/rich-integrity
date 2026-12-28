@@ -1,14 +1,19 @@
-// Critical-asset loading gate (Dec 28 second playtest).
+// Critical-asset loading gate (Dec 28 second + third playtests).
 //
 // Start and the watch timer stay gated until EVERY critical asset (the
-// meshopt decoder plus the party GLBs) has loaded, or the player explicitly
+// meshopt decoder, the party GLBs and the first-fight enemy model) has
+// loaded, or the player explicitly
 // chooses to play with stand-ins after a failure. One failed asset used to
 // ungate Start early (the error boundary marked the whole party "ready"
 // while the rest were still streaming), and Retry left Start live while the
 // loaders re-ran. This module is the pure state machine behind the gate so
 // the failure/retry/degraded paths are unit-testable without a browser.
 
-export const CRITICAL_ASSETS = ["decoder", "warden", "pusher", "trippy", "gun", "sword"] as const;
+// "imp" is the first fight's enemy model: it used to sit outside the gate,
+// so a failed enemy download silently swapped the imps for capsule
+// stand-ins mid-fight. Later regions' foes stay non-critical (their failure
+// is announced with a stand-ins banner instead of holding Start).
+export const CRITICAL_ASSETS = ["decoder", "warden", "pusher", "trippy", "gun", "sword", "imp"] as const;
 export type CriticalAssetId = (typeof CRITICAL_ASSETS)[number];
 
 export type AssetStatus = "pending" | "loaded" | "failed";

@@ -1,3 +1,5 @@
+import { isActivatableTarget } from "./controls.ts";
+
 const held = new Set<string>();
 // Edge latch: a tap shorter than one frame (keydown + keyup between two
 // polls, common when the game runs at a few FPS) still counts once.
@@ -14,6 +16,9 @@ const BLOCK = new Set([
 
 export function bindInput(): () => void {
   const down = (e: KeyboardEvent) => {
+    // Space on a focused button is native activation, not a game key:
+    // preventDefault here would cancel the button's click on keyup.
+    if (e.code === "Space" && isActivatableTarget(e.target)) return;
     held.add(e.code);
     if (!e.repeat) tapped.add(e.code);
     if (BLOCK.has(e.code)) e.preventDefault();

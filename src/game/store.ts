@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { playSfx, setMuted } from "./audio.ts";
+import { isMusicMuted, isSfxMuted, onAudioFallback, playSfx, setMusicMuted, setSfxMuted } from "./audio.ts";
 import {
   assetGateOpen,
   chooseDegraded,
@@ -31,7 +31,8 @@ import {
   listSaves,
   migrateLegacy,
   newestSave,
-  readAt,
+  readAtDetailed,
+  saveNotices,
   writeAuto,
   writeSlot,
   type Save,
@@ -133,7 +134,18 @@ export type GameStore = {
   defeated: string[];
   marks: string[];
   contrast: boolean;
-  muted: boolean;
+  /** music and effects mute separately and persist (audio.ts prefs) */
+  musicMuted: boolean;
+  sfxMuted: boolean;
+  /** set once when a music/SFX file fails and synth stand-ins take over */
+  audioNotice: string | null;
+  dismissAudioNotice: () => void;
+  dismissAssetsError: () => void;
+  /** damaged/repaired save rows, announced on the save screen */
+  saveNotices: string[];
+  /** true while a hidden tab's auto-pause is in effect (manual pause is not) */
+  autoPaused: boolean;
+  setTabHidden: (hidden: boolean) => void;
   /** critical-asset gate (decoder + party GLBs): Start, Load, game-over
    * Retry and the watch timer stay gated until every critical asset has
    * loaded or the player explicitly chooses stand-ins after a failure */
@@ -213,7 +225,8 @@ export type GameStore = {
   advanceTalk: () => void;
   togglePause: () => void;
   toggleContrast: () => void;
-  toggleMute: () => void;
+  toggleMusicMute: () => void;
+  toggleSfxMute: () => void;
   manualSave: (slot: number) => void;
   toTitle: () => void;
   retry: () => void;
@@ -939,7 +952,40 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     defeated: [],
     marks: [],
     contrast: false,
-    muted: false,
+    musicMuted: isMusicMuted(),
+    sfxMuted: isSfxMuted(),
+    audioNotice: null,
+    dismissAudioNotice: () => set({ audioNotice: null }),
+    dismissAssetsError: () => set({ assetsError: null }),
+    saveNotices: [],
+    autoPaused: false,
+    setTabHidden: (hidden) => {
+      const s = get();
+      if (hidden) {
+        // Pause exactly like the menu (timers cleared, QTE window restarts
+        // on resume) so nothing fires unseen and the watch cannot jump.
+        // A save screen or talk already holds the watch; leave those alone.
+        if (s.saveMenu) return;
+        if (
+          s.phase === "explore" || s.phase === "choose" || s.phase === "enemy" ||
+          s.phase === "qte" || s.phase === "fieldqte"
+        ) {
+          clearTimers();
+          regroupHold.cancel();
+          set({ phase: "pause", pausedFrom: s.phase, autoPaused: true });
+        }
+        return;
+      }
+      // Resume only the pause the hide caused; a manual Halt stays halted.
+      if (!s.autoPaused) return;
+      set({ autoPaused: false });
+      if (s.phase === "pause") {
+        const back = s.pausedFrom;
+        set({ phase: back });
+        if (back === "enemy") later(() => get().phase === "enemy" && (holdDone ? holdDone() : runEnemy()), 400);
+        // qte: the remounted prompt calls qteShown() and restarts the window
+      }
+    },
     assetsGate: freshAssetGate(),
     assetsReady: false,
     assetsError: null,
@@ -1040,13 +1086,13 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     boot: () => {
       migrateLegacy();
-      set({ hasSave: hasAnySave(), saves: listSaves() });
+      set({ hasSave: hasAnySave(), saves: listSaves(), saveNotices: saveNotices() });
     },
 
     openSaveLoad: (from) => {
       regroupHold.cancel();
       const saves = listSaves();
-      set({ saveMenu: from, saveConfirm: null, saves, hasSave: hasAnySave() });
+      set({ saveMenu: from, saveConfirm: null, saves, hasSave: hasAnySave(), saveNotices: saveNotices() });
     },
     closeSaveLoad: () => set({ saveMenu: null, saveConfirm: null }),
     selectSlot: (slot) => {
@@ -1066,14 +1112,24 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     cancelSaveConfirm: () => set({ saveConfirm: null }),
     loadFrom: (where) => {
       if (!get().assetsReady) return; // same gate as Start: no loading into a half-loaded world
-      const save = readAt(where);
-      if (!save) return;
+      const { save, issues, present } = readAtDetailed(where);
+      if (!save) {
+        if (present) set({ saveNotices: saveNotices() });
+        return;
+      }
       regroupHold.cancel();
       clearTimers();
       // a combo hold left over from a paused fight must not resume into the loaded game (v3.1)
       holdDone = null;
       applySave(save);
-      set({ saveMenu: null, saveConfirm: null });
+      set({
+        saveMenu: null,
+        saveConfirm: null,
+        saveNotices: saveNotices(),
+        ...(issues.length
+          ? { toast: `Save repaired: ${issues.join("; ")}.` }
+          : {}),
+      });
     },
     setRingFocus: (i) => {
       const n = ((Math.round(i) % RING.length) + RING.length) % RING.length;
@@ -1361,7 +1417,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       if (s.phase === "pause") {
         click();
         const back = s.pausedFrom;
-        set({ phase: back });
+        set({ phase: back, autoPaused: false });
         if (back === "enemy") later(() => get().phase === "enemy" && (holdDone ? holdDone() : runEnemy()), 400);
         // qte: the remounted prompt calls qteShown() and restarts the window
         return;
@@ -1370,7 +1426,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         click();
         clearTimers();
         regroupHold.cancel();
-        set({ phase: "pause", pausedFrom: s.phase });
+        set({ phase: "pause", pausedFrom: s.phase, autoPaused: false });
       }
     },
 
@@ -1378,24 +1434,25 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       click();
       set((s) => ({ contrast: !s.contrast }));
     },
-    toggleMute: () => {
-      const next = !get().muted;
-      if (next) {
-        click();
-        setMuted(true);
-        set({ muted: true });
-      } else {
-        setMuted(false);
-        set({ muted: false });
-        click();
-      }
+    toggleMusicMute: () => {
+      const next = !get().musicMuted;
+      click();
+      setMusicMuted(next);
+      set({ musicMuted: next });
+    },
+    toggleSfxMute: () => {
+      const next = !get().sfxMuted;
+      if (next) click();
+      setSfxMuted(next);
+      set({ sfxMuted: next });
+      if (!next) click();
     },
 
     // Manual Save writes only the chosen manual slot (1-3). It cannot write the autosave row.
     manualSave: (slot) => {
       if (!isSlot(slot)) return;
       writeSlot(slot, snapshot(true));
-      set({ hasSave: true, saves: listSaves(), saveSel: slot, saveConfirm: null });
+      set({ hasSave: true, saves: listSaves(), saveSel: slot, saveConfirm: null, saveNotices: saveNotices() });
       playSfx("Save Point Glow", "ui");
       note("Saved under the watch.");
     },
@@ -1752,7 +1809,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       // The watch runs during travel and battle — both QTE kinds included.
       // It pauses for talk and the menu (pause), and never runs before the
       // party assets have settled.
-      if (!s.assetsReady) return;
+      if (!s.assetsReady || s.autoPaused) return;
       if (s.phase !== "explore" && s.phase !== "choose" && s.phase !== "enemy" && s.phase !== "qte" && s.phase !== "fieldqte") return;
       // Keep a full-precision clock outside the store. The store value is only
       // committed every 250ms bucket; subtracting a ~16ms frame from the stale
@@ -1872,6 +1929,15 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     set({ phase: "explore", field: null });
     playSfx("Trap Snap", "miss");
     note(id === "fish" ? "The fish slips the line." : "The arch stays mute.");
+  }
+});
+
+// Announce synth stand-in sound once instead of failing silently.
+onAudioFallback(() => {
+  if (!useGame.getState().audioNotice) {
+    useGame.setState({
+      audioNotice: "Some sound files could not load, so backup tones are playing instead.",
+    });
   }
 });
 

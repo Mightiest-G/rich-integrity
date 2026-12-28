@@ -1,11 +1,12 @@
 import { Canvas } from "@react-three/fiber";
 import { useEffect } from "react";
-import { setBed, setMuted, unlockAudio } from "./audio.ts";
-import { keyDown, keyUp } from "./controls.ts";
+import { resumeAudioAfterHidden, setBed, setMusicMuted, setSfxMuted, suspendAudioForHidden, unlockAudio } from "./audio.ts";
+import { isActivatableTarget, isNativeActivationKey, keyDown, keyUp } from "./controls.ts";
 import { skillsFor } from "./data.ts";
 import { bindInput } from "./input.ts";
 import { bindPad } from "./pad.ts";
 import { World } from "./scene.tsx";
+import { registerServiceWorker } from "./serviceWorker.ts";
 import { useGame } from "./store.ts";
 import type { HeroId } from "./types.ts";
 
@@ -13,24 +14,45 @@ export function Game() {
   const boot = useGame((s) => s.boot);
   const region = useGame((s) => s.region);
   const phase = useGame((s) => s.phase);
-  const muted = useGame((s) => s.muted);
+  const musicMuted = useGame((s) => s.musicMuted);
+  const sfxMuted = useGame((s) => s.sfxMuted);
 
   useEffect(() => {
     boot();
+    registerServiceWorker();
     const off = bindInput();
     const unlock = () => unlockAudio();
     window.addEventListener("pointerdown", unlock);
     window.addEventListener("keydown", unlock);
+    // Hidden tab: pause the watch (and the audio clock) instead of letting
+    // timers fire unseen and the watch jump on resume. Showing the tab
+    // resumes only a pause the hide itself caused.
+    const onVisibility = () => {
+      if (document.hidden) {
+        suspendAudioForHidden();
+        useGame.getState().setTabHidden(true);
+      } else {
+        useGame.getState().setTabHidden(false);
+        resumeAudioAfterHidden();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (document.hidden) onVisibility();
     return () => {
       off();
       window.removeEventListener("pointerdown", unlock);
       window.removeEventListener("keydown", unlock);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [boot]);
 
   useEffect(() => {
-    setMuted(muted);
-  }, [muted]);
+    setMusicMuted(musicMuted);
+  }, [musicMuted]);
+
+  useEffect(() => {
+    setSfxMuted(sfxMuted);
+  }, [sfxMuted]);
 
   useEffect(() => {
     if (phase === "title") setBed("title");
@@ -44,13 +66,15 @@ export function Game() {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return;
       const s = useGame.getState();
-      // Space/Enter on a focused <button> (Start, Menu, a dialogue line) also
-      // fires a click on keyup: dialogue double-advanced, then focus moved and
-      // Space stopped working. Keys are handled here, so drop the default.
-      if (e.code === "Space" || e.code === "Enter") {
-        e.preventDefault();
-        if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) document.activeElement.blur();
-      }
+      // Enter/Space on a focused control belongs to that control: the
+      // browser fires its click natively (Start, Menu, dialogue, QTE
+      // answers, save slots). The old handler preventDefaulted and blurred
+      // it, so keyboard/screen-reader users could focus a button but never
+      // press it. Only claim the key when focus is on the game itself —
+      // that is the talk-advance path below, and it must not double-fire
+      // with the dialogue button's own click.
+      if (isNativeActivationKey(e.code) && isActivatableTarget(e.target)) return;
+      if (e.code === "Space") e.preventDefault(); // stop page scroll; talk advance below
       const digit =
         e.code === "Digit1" || e.code === "Numpad1"
           ? 1

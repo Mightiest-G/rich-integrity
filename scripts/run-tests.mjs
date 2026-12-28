@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 
 const halves = [
   ["scripts tests", ["--test", "scripts/**/*.test.mjs"]],
-  ["game tests", ["--experimental-strip-types", "--test", "tests/ri/ri-radial-save.test.mjs", "tests/ri/ri-dec28.test.mjs"]],
+  ["game tests", ["--experimental-strip-types", "--test", "tests/ri/ri-radial-save.test.mjs", "tests/ri/ri-dec28.test.mjs", "tests/ri/ri-dec28-third.test.mjs"]],
   [
     "src tests",
     [

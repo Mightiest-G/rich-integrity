@@ -1,7 +1,7 @@
 import { FlaskConical, Pause, RotateCcw } from "lucide-react";
 import { REGROUP_HOLD_MS, RING, RING_KEYS, RING_LABELS, activateRing, type RingId } from "./controls.ts";
 import type { Save, SaveWhere } from "./saves.ts";
-import { useEffect, useLayoutEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import React, { useEffect, useLayoutEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ENCOUNTERS, HEROES, HERO_ORDER, JOKES, REGION_META, SKILLS, SPOTS, objective, skillsFor } from "./data.ts";
 import { joy, look } from "./input.ts";
 import { anchors, recenterOrbit, sim } from "./sim.ts";
@@ -30,6 +30,7 @@ export function Overlay() {
       {phase === "gameover" && <GameOver />}
       {phase === "success" && <Success />}
       <AssetsErrorBanner />
+      <AudioNoticeBanner />
       <SaveLoadGate />
     </div>
   );
@@ -45,13 +46,14 @@ function AssetsErrorBanner() {
   const ready = useGame((s) => s.assetsReady);
   const gate = useGame((s) => s.assetsGate);
   const standIns = useGame((s) => s.playWithStandIns);
+  const dismiss = useGame((s) => s.dismissAssetsError);
   const phase = useGame((s) => s.phase);
   if (!error) {
     // Retry during a run re-gates the watch; say so instead of silently pausing it
     if (ready || phase === "title") return null;
     return (
       <div role="status" className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 -translate-x-1/2 rounded-2xl bg-ink/95 px-4 py-3 leak-ring">
-        <p className="font-sans text-sm text-paper">Reloading party models… the watch is paused.</p>
+        <p className="font-sans text-sm text-paper">Reloading required models… the watch is paused.</p>
       </div>
     );
   }
@@ -63,17 +65,41 @@ function AssetsErrorBanner() {
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">
         {gated
-          ? `A party model could not load, so Start is held. Retry, or play with stand-ins. ${error}`
-          : `Some models could not load, so stand-ins are shown. ${error}`}
+          ? `A required model could not load, so Start is held. Retry, or play with stand-ins. ${error}`
+          : `Some models could not load, so stand-ins are shown for them. ${error}`}
       </p>
       <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={retry}>
         Retry
       </button>
-      {gated && (
+      {gated ? (
         <button type="button" className="min-h-11 shrink-0 rounded-full px-4 font-sans text-paper leak-ring" onClick={standIns}>
           Play with stand-ins
         </button>
+      ) : (
+        <button type="button" className="min-h-11 shrink-0 rounded-full px-4 font-sans text-paper leak-ring" onClick={dismiss}>
+          Dismiss
+        </button>
       )}
+    </div>
+  );
+}
+
+/** A music/SFX file failed and synth backup tones took over: say so once,
+ *  with a keyboard-reachable Dismiss, instead of failing silently. */
+function AudioNoticeBanner() {
+  const notice = useGame((s) => s.audioNotice);
+  const dismiss = useGame((s) => s.dismissAudioNotice);
+  const assetsError = useGame((s) => s.assetsError);
+  if (!notice) return null;
+  return (
+    <div
+      role="status"
+      className={`pointer-events-auto absolute ${assetsError ? "top-[calc(max(1rem,env(safe-area-inset-top))+7rem)]" : "top-[max(1rem,env(safe-area-inset-top))]"} left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring`}
+    >
+      <p className="min-w-0 flex-1 font-sans text-sm text-paper">{notice}</p>
+      <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={dismiss}>
+        Dismiss
+      </button>
     </div>
   );
 }
@@ -113,6 +139,20 @@ function Title() {
   const assetsGate = useGame((s) => s.assetsGate);
   const qteExtended = useGame((s) => s.qteExtended);
   const toggleQteExtended = useGame((s) => s.toggleQteExtended);
+  const musicMuted = useGame((s) => s.musicMuted);
+  const sfxMuted = useGame((s) => s.sfxMuted);
+  const toggleMusicMute = useGame((s) => s.toggleMusicMute);
+  const toggleSfxMute = useGame((s) => s.toggleSfxMute);
+  const [offline, setOffline] = useState(() => typeof navigator !== "undefined" && !navigator.onLine);
+  useEffect(() => {
+    const update = () => setOffline(!navigator.onLine);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
   return (
     <div className="pointer-events-none flex h-full flex-col justify-end bg-gradient-to-t from-ink via-ink/80 to-transparent p-5 pb-24 md:justify-center md:p-16">
       <p className="font-sans text-xs tracking-[0.28em] text-muted uppercase">Selena's watch</p>
@@ -146,12 +186,33 @@ function Title() {
         >
           {qteExtended ? "Longer reaction time on" : "Longer reaction time"}
         </button>
+        <button
+          type="button"
+          aria-pressed={musicMuted}
+          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring"
+          onClick={toggleMusicMute}
+        >
+          {musicMuted ? "Music off" : "Music on"}
+        </button>
+        <button
+          type="button"
+          aria-pressed={sfxMuted}
+          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring"
+          onClick={toggleSfxMute}
+        >
+          {sfxMuted ? "Sound effects off" : "Sound effects on"}
+        </button>
       </div>
+      {offline && (
+        <p role="status" className="mt-3 font-sans text-sm text-paper/90">
+          Offline. The saved game shell is running; models and sounds already fetched still work.
+        </p>
+      )}
       {!assetsReady && (
         <p role="status" className="mt-3 font-sans text-sm text-paper/90">
           {failedCritical(assetsGate).length > 0
-            ? "A party model could not load. Retry above, or choose Play with stand-ins."
-            : "Loading the party…"}
+            ? "A required model could not load. Retry above, or choose Play with stand-ins."
+            : "Loading the party and the first foes…"}
         </p>
       )}
       <p className="mt-3 font-sans text-xs text-muted">Field trial is twenty minutes. The full dose is five hours, as written.</p>
@@ -310,6 +371,7 @@ function ExploreControls({ hint }: { hint: string | null }) {
         </div>
       )}
       <div
+        aria-hidden
         className="pointer-events-auto absolute bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] left-3 stick grid place-items-center md:hidden"
         onPointerDown={(e) => {
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -381,8 +443,8 @@ function LookStick({ className, recenter = false }: { className: string; recente
   return (
     <div className={`pointer-events-none flex flex-col items-center gap-1 ${className}`}>
       <div
+        aria-hidden
         className="pointer-events-auto stick grid place-items-center"
-        aria-label="Orbit camera"
         onPointerDown={(e) => {
           e.stopPropagation();
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -418,19 +480,20 @@ function Talk() {
   const line = talk[index];
   if (!line) return null;
   return (
-    // a div, not a <button>: a focused button also "clicks" on Space/Enter
-    // keyup, so one key press advanced twice and then focus got lost
-    <div
-      role="button"
-      tabIndex={-1}
+    // A real <button>: Enter/Space activate it natively, exactly once. The
+    // global key handler steps aside for focused controls (Game.tsx), so
+    // there is no double-advance and focus is never blurred away.
+    <button
+      type="button"
       data-talk
+      aria-label={`Continue dialogue. ${line.speaker}: ${line.text}`}
       className="pointer-events-auto absolute inset-x-3 bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] cursor-pointer rounded-3xl bg-ink/90 p-4 text-left leak-ring select-none md:inset-x-auto md:right-8 md:bottom-8 md:max-w-lg"
       onClick={next}
     >
-      <p className="font-sans text-xs tracking-widest text-muted uppercase">{line.speaker}</p>
-      <p className="mt-1 font-display text-xl leading-snug text-paper">{line.text}</p>
-      <p className="mt-2 font-sans text-xs text-muted">Continue · Space / Enter / E / click</p>
-    </div>
+      <span className="block font-sans text-xs tracking-widest text-muted uppercase">{line.speaker}</span>
+      <span aria-live="polite" className="mt-1 block font-display text-xl leading-snug text-paper">{line.text}</span>
+      <span className="mt-2 block font-sans text-xs text-muted">Continue · Space / Enter / E / click</span>
+    </button>
   );
 }
 
@@ -518,7 +581,7 @@ function Actions() {
   const holdStart = useGame((s) => s.holdRegroupStart);
   const holdEnd = useGame((s) => s.holdRegroupEnd);
   const me = useGame((s) => s.fighters.find((f) => f.id === s.queue[0]));
-  const hold = (id: RingId) =>
+  const hold = (id: RingId, i: number) =>
     id === "regroup"
       ? {
           onPointerDown: (e: ReactPointerEvent<SVGGElement>) => {
@@ -529,8 +592,29 @@ function Actions() {
           onPointerUp: () => holdEnd("touch"),
           onPointerLeave: () => holdEnd("touch"),
           onPointerCancel: () => holdEnd("touch"),
+          // Keyboard hold mirrors the pointer hold: keydown starts the
+          // 0.5 s Regroup hold, keyup releases it.
+          onKeyDown: (e: React.KeyboardEvent<SVGGElement>) => {
+            if ((e.code === "Space" || e.code === "Enter") && !e.repeat) {
+              e.preventDefault();
+              setFocus(4);
+              holdStart("key");
+            }
+          },
+          onKeyUp: (e: React.KeyboardEvent<SVGGElement>) => {
+            if (e.code === "Space" || e.code === "Enter") holdEnd("key");
+          },
         }
-      : { onClick: () => activateRing(id, store.getState()) };
+      : {
+          onClick: () => activateRing(id, store.getState()),
+          onKeyDown: (e: React.KeyboardEvent<SVGGElement>) => {
+            if (e.code === "Space" || e.code === "Enter") {
+              e.preventDefault();
+              setFocus(i);
+              activateRing(id, store.getState());
+            }
+          },
+        };
   const side = "pointer-events-auto inline-flex min-h-12 w-full flex-col items-center justify-center rounded-full px-4 font-sans text-sm";
   return (
     <div className="flex items-end justify-center gap-3 md:items-center md:gap-6" data-battle-actions>
@@ -543,10 +627,13 @@ function Actions() {
               <g
                 key={id}
                 data-ring-segment={id}
+                data-native-activate
                 role="button"
+                tabIndex={0}
                 aria-label={id === "regroup" ? "Regroup (hold 0.5 seconds)" : RING_LABELS[id]}
                 className="cursor-pointer"
-                {...hold(id)}
+                onFocus={() => setFocus(i)}
+                {...hold(id, i)}
               >
                 <path d={wedge(i)} className={on ? "fill-paper stroke-ink" : "fill-ink/85 stroke-paper/50"} strokeWidth={1.5} />
                 <text x={at.x} y={at.y - 2} textAnchor="middle" className={`font-sans text-[11px] ${on ? "fill-ink" : "fill-paper"}`}>
@@ -694,8 +781,10 @@ function PauseMenu() {
   const save = useGame((s) => s.openSaveLoad);
   const title = useGame((s) => s.toTitle);
   const contrast = useGame((s) => s.toggleContrast);
-  const mute = useGame((s) => s.toggleMute);
-  const muted = useGame((s) => s.muted);
+  const toggleMusicMute = useGame((s) => s.toggleMusicMute);
+  const toggleSfxMute = useGame((s) => s.toggleSfxMute);
+  const musicMuted = useGame((s) => s.musicMuted);
+  const sfxMuted = useGame((s) => s.sfxMuted);
   const potion = useGame((s) => s.usePotion);
   const hi = useGame((s) => s.contrast);
   const qteExtended = useGame((s) => s.qteExtended);
@@ -726,7 +815,8 @@ function PauseMenu() {
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>{hi ? "Contrast on" : "Contrast"}</button>
-          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={mute}>{muted ? "Sound off" : "Sound"}</button>
+          <button type="button" aria-pressed={musicMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>{musicMuted ? "Music off" : "Music on"}</button>
+          <button type="button" aria-pressed={sfxMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleSfxMute}>{sfxMuted ? "Sound effects off" : "Sound effects on"}</button>
           <button type="button" aria-pressed={qteExtended} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleQteExtended}>{qteExtended ? "Longer reaction time on" : "Longer reaction time"}</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-danger" onClick={title}>Title</button>
         </div>
@@ -777,6 +867,7 @@ function SaveLoad() {
   const region = useGame((s) => s.region);
   const remaining = useGame((s) => s.remainingMs);
   const assetsReady = useGame((s) => s.assetsReady);
+  const notices = useGame((s) => s.saveNotices);
   const canSave = from === "halted";
   const loadIt = (w: SaveWhere) => load(w);
   const btn = "pointer-events-auto min-h-11 rounded-full px-4 font-sans text-sm disabled:opacity-40";
@@ -786,6 +877,13 @@ function SaveLoad() {
         <h2 className="text-center font-display text-3xl text-paper">Save / Load</h2>
         {canSave && <p className="mt-1 text-center font-sans text-sm text-muted">Current run · {REGION_META[region].name} · {formatTime(remaining)} left</p>}
         <p className="text-center font-sans text-xs text-muted">Back / B / Start / Esc · {canSave ? "returns to Halted" : "returns to Title"}</p>
+        {notices.length > 0 && (
+          <div role="alert" className="mx-auto mt-3 max-w-md rounded-2xl bg-ink px-4 py-3 ring-2 ring-danger">
+            {notices.map((n) => (
+              <p key={n} className="font-sans text-sm text-paper">{n}</p>
+            ))}
+          </div>
+        )}
         <div data-autosave-row className="mt-4 flex items-center gap-3 rounded-2xl px-4 py-3 leak-ring">
           <div className="min-w-0 flex-1">
             <p className="font-sans text-sm text-paper">Autosave · not a manual slot</p>
@@ -912,16 +1010,16 @@ function Victory() {
   }, [v, close]);
   if (!v) return null;
   return (
-    <div data-victory className="pointer-events-auto absolute top-1/4 left-1/2 w-72 -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close}>
-      <p className="font-sans text-xs tracking-widest text-muted uppercase">Victory</p>
-      <p className="mt-1 font-display text-lg leading-snug text-paper">{v.foes}</p>
-      <p className="mt-2 font-sans text-sm text-paper">+{v.xp} XP each</p>
+    <button type="button" data-victory aria-label="Dismiss victory summary" className="pointer-events-auto absolute top-1/4 left-1/2 w-72 -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close}>
+      <span className="block font-sans text-xs tracking-widest text-muted uppercase">Victory</span>
+      <span className="block mt-1 font-display text-lg leading-snug text-paper">{v.foes}</span>
+      <span className="block mt-2 font-sans text-sm text-paper">+{v.xp} XP each</span>
       {v.levels.map((l) => (
-        <p key={l} className="font-sans text-sm text-good">{l}</p>
+        <span key={l} className="block font-sans text-sm text-good">{l}</span>
       ))}
-      <p className="mt-1 font-sans text-sm text-paper/85">{v.items.length ? `Found: ${v.items.join(", ")}` : "No items."}</p>
-      <p className="mt-2 font-sans text-xs text-muted">The path is clear.</p>
-    </div>
+      <span className="block mt-1 font-sans text-sm text-paper/85">{v.items.length ? `Found: ${v.items.join(", ")}` : "No items."}</span>
+      <span className="block mt-2 font-sans text-xs text-muted">The path is clear.</span>
+    </button>
   );
 }
 

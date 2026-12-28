@@ -118,6 +118,38 @@ export function menuBack(s: ControlTarget): boolean {
   return false;
 }
 
+/** Keys a browser uses to activate a focused control natively. */
+export function isNativeActivationKey(code: string): boolean {
+  return code === "Space" || code === "Enter" || code === "NumpadEnter";
+}
+
+/**
+ * True when the event target is (or sits inside) a control the browser
+ * activates itself on Enter/Space: a real <button>, a link, a form field,
+ * or an element the UI marked data-native-activate (the battle ring
+ * segments, which handle the key themselves). The global key handlers must
+ * leave those keys alone — preventDefault + blur (the old code) made every
+ * focused button dead to keyboard and screen-reader users.
+ */
+export function isActivatableTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as {
+    closest?: (selector: string) => unknown;
+    tagName?: string;
+    isContentEditable?: boolean;
+  };
+  if (el.isContentEditable) return true;
+  if (typeof el.closest === "function") {
+    return Boolean(
+      el.closest(
+        "button, a[href], input, select, textarea, [contenteditable='true'], [data-native-activate]",
+      ),
+    );
+  }
+  const tag = (el.tagName ?? "").toUpperCase();
+  return tag === "BUTTON" || tag === "A" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+}
+
 /** Keyboard keydown for the new binds. Returns true when it handled the key. */
 export function keyDown(code: string, repeat: boolean, s: ControlTarget): boolean {
   if (repeat) return false;

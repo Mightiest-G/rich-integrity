@@ -29,6 +29,26 @@
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
+  /* Keyboard focus must be visible on every control (the game is fully
+     playable by keyboard/screen reader; a focused-but-invisible button
+     reads as no focus at all). */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [role="button"]:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 3px solid var(--color-vigor);
+    outline-offset: 2px;
+  }
+  [data-ring-segment]:focus-visible {
+    outline: none;
+  }
+  [data-ring-segment]:focus-visible path {
+    stroke: var(--color-vigor);
+    stroke-width: 3.5;
+  }
   #root {
     height: 100%;
   }

@@ -2,6 +2,8 @@
 // One load-only autosave row plus three manual slots. The old single key
 // "rich-integrity-v1" is migrated once, and only removed after the copy reads
 // back field-for-field identical.
+import { EMPTY_FLAGS, ENCOUNTERS } from "./data.ts";
+import { heroStats } from "./stats.ts";
 import type { Dose, Flags, HeroId, HeroState, Items, RegionId } from "./types.ts";
 
 export const LEGACY_KEY = "rich-integrity-v1";
@@ -56,53 +58,175 @@ export function keyOf(where: SaveWhere): string {
 
 const REGIONS: RegionId[] = ["forest", "pond", "grass", "castle"];
 const HERO_IDS: HeroId[] = ["warden", "pusher", "trippy"];
+const FLAG_KEYS = [
+  "vines", "fungi", "amulet", "burned", "hilt", "wisdom", "armor", "lab",
+  "intro", "pondTalk", "grassTalk", "castleTalk", "grannyCookie", "grannyGift",
+] as const;
+const ENCOUNTER_IDS = new Set(Object.values(ENCOUNTERS).flatMap((list) => list.map((e) => e.id)));
+/** The only two watch lengths a v1 save can legitimately carry. */
+export const DOSE_MS: Record<Dose, number> = { trial: 20 * 60 * 1000, full: 300 * 60 * 1000 };
+const LEVEL_MAX = 50; // grantXp stops levelling here
+const ITEM_MAX = 99;
+const XP_MAX = 5000;
+/** Walkable bounds per region (scene BOUNDS); a save outside them is tampered. */
+const BOUNDS: Record<RegionId, { minX: number; maxX: number; minZ: number; maxZ: number }> = {
+  forest: { minX: -8, maxX: 8, minZ: -32, maxZ: 14 },
+  pond: { minX: -8, maxX: 8, minZ: -32, maxZ: 14 },
+  grass: { minX: -8, maxX: 8, minZ: -32, maxZ: 14 },
+  castle: { minX: -3.3, maxX: 3.3, minZ: -32, maxZ: 14 },
+};
 
 function finite(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n);
 }
 
+export type ParsedSave = {
+  save: Save | null;
+  /** human-readable repairs/rejection reasons, empty for a clean save */
+  issues: string[];
+};
+
 /**
- * Parse + normalize a stored save. Core fields (version, region, party
- * numbers, watch times) must be present and sane or the row is rejected;
- * optional/older fields are filled with defaults so a save written before
- * a field existed still loads instead of crashing the load screen or
- * applying undefined party/items/flags into the store. A current save
- * round-trips field-for-field (only savedAt/seq stamps are added on write).
+ * Parse + validate a stored save (Dec 28 third playtest: the parser used to
+ * accept tampered values verbatim — level 999, a watch longer than the
+ * dose, negative potions, positions outside the world).
+ *
+ * Core identity fields (version, region, party numbers present and numeric)
+ * reject the row when wrong: there is no honest repair for them. Values
+ * that are merely out of range are clamped to the game's real limits and
+ * reported in `issues` so the UI can say the save was repaired instead of
+ * silently applying or silently dropping it. Unknown flags/encounters and
+ * non-boolean flags are dropped. A current save round-trips
+ * field-for-field with no issues (only savedAt/seq stamps are added on
+ * write), and an older save missing newer fields still loads with defaults.
  */
-export function parseSave(raw: string | null): Save | null {
-  if (!raw) return null;
+export function parseSaveDetailed(raw: string | null): ParsedSave {
+  if (!raw) return { save: null, issues: [] };
+  const issues: string[] = [];
+  const clamp = (label: string, value: number, min: number, max: number, integer = false) => {
+    let v = value;
+    if (integer && !Number.isInteger(v)) {
+      v = Math.floor(v);
+      issues.push(`${label} was not a whole number`);
+    }
+    if (v < min || v > max) {
+      issues.push(`${label} was out of range (${value})`);
+      v = Math.max(min, Math.min(max, v));
+    }
+    return v;
+  };
   try {
     const d = JSON.parse(raw) as Save;
-    if (!d || typeof d !== "object" || d.v !== 1) return null;
-    if (!REGIONS.includes(d.region) || !d.party || typeof d.party !== "object") return null;
-    if (!finite(d.remainingMs) || !finite(d.durationMs) || d.remainingMs < 0 || d.durationMs <= 0) return null;
+    if (!d || typeof d !== "object" || Array.isArray(d) || d.v !== 1) {
+      return { save: null, issues: ["not a Rich Integrity save"] };
+    }
+    if (!REGIONS.includes(d.region) || !d.party || typeof d.party !== "object") {
+      return { save: null, issues: ["save region or party is unreadable"] };
+    }
+    if (!finite(d.remainingMs) || !finite(d.durationMs) || d.remainingMs < 0 || d.durationMs <= 0) {
+      return { save: null, issues: ["save watch time is unreadable"] };
+    }
+    // Flags first: vigor/div ceilings depend on amulet/armor/fungi.
+    const flags = {} as Flags;
+    if (d.flags && typeof d.flags === "object" && !Array.isArray(d.flags)) {
+      for (const key of FLAG_KEYS) {
+        const v = (d.flags as Record<string, unknown>)[key];
+        if (v === undefined) continue; // older save: applySave fills the default
+        if (typeof v === "boolean") flags[key] = v;
+        else issues.push(`flag ${key} was not true/false`);
+      }
+      for (const key of Object.keys(d.flags)) {
+        if (!(FLAG_KEYS as readonly string[]).includes(key)) issues.push(`unknown flag ${key} dropped`);
+      }
+    } else if (d.flags !== undefined) {
+      issues.push("save flags were unreadable");
+    }
+    const fullFlags: Flags = { ...EMPTY_FLAGS, ...flags };
     const party = {} as Save["party"];
     for (const id of HERO_IDS) {
       const h = d.party[id];
-      if (!h || !finite(h.level) || !finite(h.xp) || !finite(h.vigor) || !finite(h.div)) return null;
-      party[id] = { level: h.level, xp: h.xp, vigor: h.vigor, div: h.div };
+      if (!h || !finite(h.level) || !finite(h.xp) || !finite(h.vigor) || !finite(h.div)) {
+        return { save: null, issues: [`${id} in the save is unreadable`] };
+      }
+      const level = clamp(`${id} level`, h.level, 1, LEVEL_MAX, true);
+      const stats = heroStats(id, level, fullFlags);
+      party[id] = {
+        level,
+        xp: clamp(`${id} experience`, h.xp, 0, XP_MAX, true),
+        vigor: clamp(`${id} vigor`, h.vigor, 0, stats.vigorMax),
+        div: clamp(`${id} divination`, h.div, 0, stats.divMax),
+      };
     }
-    const strings = (v: unknown): string[] =>
-      Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-    return {
-      ...d,
+    let dose: Dose = "trial";
+    if (d.dose === "full" || d.dose === "trial") dose = d.dose;
+    else if (d.dose !== undefined) issues.push("save dose was unreadable");
+    const durationMs = DOSE_MS[dose];
+    if (d.durationMs !== durationMs) issues.push("watch length did not match the dose");
+    const remainingMs = clamp("watch time left", d.remainingMs, 0, durationMs);
+    const item = (label: string, v: unknown) =>
+      finite(v) ? clamp(label, v, 0, ITEM_MAX, true) : 0;
+    if (d.items !== undefined && (typeof d.items !== "object" || d.items === null)) {
+      issues.push("save items were unreadable");
+    }
+    const strings = (label: string, v: unknown, keep: (s: string) => boolean): string[] => {
+      if (v === undefined) return [];
+      if (!Array.isArray(v)) {
+        issues.push(`${label} was unreadable`);
+        return [];
+      }
+      const out: string[] = [];
+      for (const x of v) {
+        if (typeof x === "string" && keep(x)) {
+          if (!out.includes(x)) out.push(x);
+        } else {
+          issues.push(`unknown ${label} entry dropped`);
+        }
+      }
+      return out;
+    };
+    const b = BOUNDS[d.region];
+    const x = finite(d.x) ? clamp("position x", d.x, b.minX, b.maxX) : 0;
+    const z = finite(d.z) ? clamp("position z", d.z, b.minZ, b.maxZ) : 11;
+    let yaw = 0;
+    if (finite(d.yaw)) {
+      yaw = Math.atan2(Math.sin(d.yaw), Math.cos(d.yaw));
+      if (Math.abs(yaw - d.yaw) > 1e-9) issues.push("facing was out of range");
+    }
+    if (d.contrast !== undefined && typeof d.contrast !== "boolean") {
+      issues.push("contrast setting was not true/false");
+    }
+    const save: Save = {
+      v: 1,
+      region: d.region,
       party,
-      items: {
-        potion: finite(d.items?.potion) ? d.items.potion : 0,
-        antidote: finite(d.items?.antidote) ? d.items.antidote : 0,
-      },
-      flags: d.flags && typeof d.flags === "object" ? d.flags : ({} as Flags),
-      defeated: strings(d.defeated),
-      marks: strings(d.marks),
-      dose: d.dose === "full" ? "full" : "trial",
-      x: finite(d.x) ? d.x : 0,
-      z: finite(d.z) ? d.z : 11,
-      yaw: finite(d.yaw) ? d.yaw : 0,
+      items: { potion: item("potions", d.items?.potion), antidote: item("antidotes", d.items?.antidote) },
+      flags,
+      defeated: strings("defeated encounter", d.defeated, (s) => ENCOUNTER_IDS.has(s)),
+      marks: strings("mark", d.marks, (s) => s.trim().length > 0 && s.length <= 80).slice(0, 50),
+      remainingMs,
+      durationMs,
+      dose,
+      x,
+      z,
+      yaw,
       contrast: d.contrast === true,
     };
+    if (d.savedAt !== undefined) {
+      if (finite(d.savedAt) && d.savedAt >= 0) save.savedAt = d.savedAt;
+      else issues.push("save time was unreadable");
+    }
+    if (d.seq !== undefined) {
+      if (finite(d.seq) && d.seq >= 0) save.seq = Math.floor(d.seq);
+      else issues.push("save order stamp was unreadable");
+    }
+    return { save, issues };
   } catch {
-    return null;
+    return { save: null, issues: ["save data is damaged"] };
   }
+}
+
+export function parseSave(raw: string | null): Save | null {
+  return parseSaveDetailed(raw).save;
 }
 
 export function readAt(where: SaveWhere, st?: SaveStorage | null): Save | null {
@@ -113,6 +237,46 @@ export function readAt(where: SaveWhere, st?: SaveStorage | null): Save | null {
   } catch {
     return null;
   }
+}
+
+/** Like readAt, but also reports repairs, and whether a row exists at all
+ *  (a damaged row must be announced, not silently shown as Empty). */
+export function readAtDetailed(
+  where: SaveWhere,
+  st?: SaveStorage | null,
+): ParsedSave & { present: boolean } {
+  const s = storage(st);
+  if (!s) return { save: null, issues: [], present: false };
+  try {
+    const raw = s.getItem(keyOf(where));
+    return { ...parseSaveDetailed(raw), present: raw !== null };
+  } catch {
+    return { save: null, issues: ["save data is damaged"], present: true };
+  }
+}
+
+const ROW_LABELS: Record<string, string> = {
+  auto: "Autosave",
+  "0": "Slot 1",
+  "1": "Slot 2",
+  "2": "Slot 3",
+};
+
+/** One notice line per damaged/repaired row, for the save screen. */
+export function saveNotices(st?: SaveStorage | null): string[] {
+  const rows: SaveWhere[] = ["auto", 0, 1, 2];
+  const out: string[] = [];
+  for (const where of rows) {
+    const r = readAtDetailed(where, st);
+    if (!r.present || r.issues.length === 0) continue;
+    const label = ROW_LABELS[String(where)];
+    out.push(
+      r.save
+        ? `${label} was repaired: ${r.issues.join("; ")}.`
+        : `${label} is damaged and cannot be loaded (${r.issues.join("; ")}).`,
+    );
+  }
+  return out;
 }
 
 export function listSaves(st?: SaveStorage | null): SaveRows {
