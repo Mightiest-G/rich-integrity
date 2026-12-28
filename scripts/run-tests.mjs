@@ -1,0 +1,34 @@
+/**
+ * Runs BOTH test halves and reports both, even when the first fails.
+ * The old `a && b` npm script meant the TypeScript half never ran whenever
+ * a scripts/*.test.mjs test failed, hiding its results entirely.
+ */
+import { spawnSync } from "node:child_process";
+
+const halves = [
+  ["scripts tests", ["--test", "scripts/**/*.test.mjs"]],
+  [
+    "src tests",
+    [
+      "--experimental-strip-types",
+      "--test",
+      "src/lib/app-data/app-data.test.ts",
+      "src/lib/app-data/readiness-schedule.test.ts",
+      "src/lib/auth/gate-identity.test.ts",
+      "src/lib/auth/sign-in-gate.test.ts",
+    ],
+  ],
+];
+
+let failed = 0;
+for (const [name, args] of halves) {
+  console.log(`\n=== ${name} ===`);
+  const run = spawnSync(process.execPath, args, { stdio: "inherit" });
+  if (run.status !== 0) {
+    failed += 1;
+    console.error(`=== ${name}: FAILED (exit ${run.status ?? "signal"}) ===`);
+  } else {
+    console.log(`=== ${name}: passed ===`);
+  }
+}
+process.exit(failed ? 1 : 0);

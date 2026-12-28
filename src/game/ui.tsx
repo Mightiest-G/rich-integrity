@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useState, type PointerEvent as ReactPointer
 import { ENCOUNTERS, HEROES, HERO_ORDER, JOKES, REGION_META, SKILLS, SPOTS, objective, skillsFor } from "./data.ts";
 import { joy, look } from "./input.ts";
 import { anchors, recenterOrbit, sim } from "./sim.ts";
+import { playQteCue } from "./audio.ts";
 import { crackStage, formatTime, useGame } from "./store.ts";
 import { heroStats, xpToNext } from "./stats.ts";
 import type { HeroId } from "./types.ts";
@@ -27,7 +28,29 @@ export function Overlay() {
       {phase === "pause" && <PauseMenu />}
       {phase === "gameover" && <GameOver />}
       {phase === "success" && <Success />}
+      <AssetsErrorBanner />
       <SaveLoadGate />
+    </div>
+  );
+}
+
+/** Decoder/GLB failures land here (scene sets assetsError) instead of a
+ * silent blank world; Retry re-runs the decoder + asset loaders. */
+function AssetsErrorBanner() {
+  const error = useGame((s) => s.assetsError);
+  const retry = useGame((s) => s.retryAssets);
+  if (!error) return null;
+  return (
+    <div
+      role="alert"
+      className="pointer-events-auto absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
+    >
+      <p className="min-w-0 flex-1 font-sans text-sm text-paper">
+        Some models could not load, so stand-ins are shown. {error}
+      </p>
+      <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={retry}>
+        Retry
+      </button>
     </div>
   );
 }
@@ -63,6 +86,9 @@ function Title() {
   const start = useGame((s) => s.start);
   const cont = useGame((s) => s.continueSave);
   const hasSave = useGame((s) => s.hasSave);
+  const assetsReady = useGame((s) => s.assetsReady);
+  const qteExtended = useGame((s) => s.qteExtended);
+  const toggleQteExtended = useGame((s) => s.toggleQteExtended);
   return (
     <div className="pointer-events-none flex h-full flex-col justify-end bg-gradient-to-t from-ink via-ink/80 to-transparent p-5 pb-24 md:justify-center md:p-16">
       <p className="font-sans text-xs tracking-[0.28em] text-muted uppercase">Selena's watch</p>
@@ -77,18 +103,31 @@ function Title() {
         W forward, A turns left, D turns right, S back. The watch runs during travel and battle. It pauses for talk and the menu.
       </p>
       <div className="pointer-events-auto mt-6 flex flex-wrap gap-3">
-        <button type="button" className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink" onClick={() => start("trial")}>
+        <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => start("trial")}>
           Start
         </button>
-        <button type="button" className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring" onClick={() => start("full")}>
+        <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => start("full")}>
           Full three hundred
         </button>
         {hasSave && (
-          <button type="button" className="min-h-12 rounded-full px-5 font-sans text-base text-muted" onClick={cont}>
+          <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
             Continue
           </button>
         )}
+        <button
+          type="button"
+          aria-pressed={qteExtended}
+          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring"
+          onClick={toggleQteExtended}
+        >
+          {qteExtended ? "Longer reaction time on" : "Longer reaction time"}
+        </button>
       </div>
+      {!assetsReady && (
+        <p role="status" className="mt-3 font-sans text-sm text-paper/90">
+          Loading the party…
+        </p>
+      )}
       <p className="mt-3 font-sans text-xs text-muted">Field trial is twenty minutes. The full dose is five hours, as written.</p>
       <SoundHint />
       <p className="mt-2 max-w-md font-sans text-xs text-muted">Drag anywhere, or hold Look, to orbit the party all the way around.</p>
@@ -547,6 +586,12 @@ function Spells({ hero, level, div }: { hero: HeroId; level: number; div: number
 function useQteShown() {
   const seq = useGame((s) => s.qteSeq);
   const shown = useGame((s) => s.qteShown);
+  const digit = useGame((s) => s.qteDigit);
+  // ears-only channel: a distinct pitch per digit, once per prompt
+  useEffect(() => {
+    playQteCue(digit);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seq]);
   useLayoutEffect(() => {
     let a = 0;
     let b = 0;
@@ -568,10 +613,15 @@ function Qte() {
     <div className="pointer-events-none absolute inset-x-0 bottom-28 flex justify-center">
       <div className="pointer-events-auto rounded-2xl bg-ink/70 px-4 py-3 text-center">
         <p className="font-sans text-xs tracking-widest text-muted uppercase">Chain</p>
-        <p className="font-display text-5xl text-paper">{digit}</p>
+        <p className="font-display text-5xl text-paper" aria-hidden>
+          {digit}
+        </p>
+        <p role="alert" aria-live="assertive" className="sr-only">
+          Chain prompt: press {digit}
+        </p>
         <div className="mt-3 grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
-            <button key={n} type="button" className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
+            <button key={n} type="button" aria-label={`Answer ${n}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
               {n}
             </button>
           ))}
@@ -591,10 +641,15 @@ function FieldQte() {
     <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/45">
       <div className="text-center">
         <p className="font-sans text-xs tracking-widest text-muted uppercase">{title} {field.step + 1}/{field.steps}</p>
-        <p className="font-display text-7xl text-paper">{field.digit}</p>
+        <p className="font-display text-7xl text-paper" aria-hidden>
+          {field.digit}
+        </p>
+        <p role="alert" aria-live="assertive" className="sr-only">
+          {title} prompt {field.step + 1} of {field.steps}: press {field.digit}
+        </p>
         <div className="mt-3 grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
-            <button key={n} type="button" className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
+            <button key={n} type="button" aria-label={`Answer ${n}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
               {n}
             </button>
           ))}
@@ -617,6 +672,8 @@ function PauseMenu() {
   const muted = useGame((s) => s.muted);
   const potion = useGame((s) => s.usePotion);
   const hi = useGame((s) => s.contrast);
+  const qteExtended = useGame((s) => s.qteExtended);
+  const toggleQteExtended = useGame((s) => s.toggleQteExtended);
   return (
     <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/80 p-4">
       <div className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-ink p-5 leak-ring">
@@ -644,6 +701,7 @@ function PauseMenu() {
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>{hi ? "Contrast on" : "Contrast"}</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={mute}>{muted ? "Sound off" : "Sound"}</button>
+          <button type="button" aria-pressed={qteExtended} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleQteExtended}>{qteExtended ? "Longer reaction time on" : "Longer reaction time"}</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-danger" onClick={title}>Title</button>
         </div>
       </div>

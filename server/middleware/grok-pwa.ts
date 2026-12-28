@@ -22,6 +22,7 @@ import {
   isDocumentPath,
   isInstallQuery,
   renderInstallPageHtml,
+  renderIconPng,
   renderWebManifest,
 } from "../../scripts/grok-pwa-shared.mjs";
 
@@ -71,10 +72,19 @@ export default async function grokPwaMiddleware(
   const urlWithQuery = path + event.url.search;
 
   if (path === "/__grok/manifest.webmanifest" || path === "/__grok/manifest.json") {
-    return new Response(renderWebManifest(requestHost(event)), {
+    return new Response(renderWebManifest(requestHost(event), grokOgIdentity.site), {
       headers: {
         "content-type": "application/manifest+json; charset=utf-8",
         "cache-control": "no-cache",
+      },
+    });
+  }
+
+  if (path === "/__grok/icon-180.png") {
+    return new Response(renderIconPng(), {
+      headers: {
+        "content-type": "image/png",
+        "cache-control": "public, max-age=86400",
       },
     });
   }
@@ -87,6 +97,7 @@ export default async function grokPwaMiddleware(
     const html = renderInstallPageHtml(installPageTemplate, {
       host: requestHost(event),
       url: urlWithQuery,
+      site: grokOgIdentity.site,
     });
     return new Response(html, {
       headers: {

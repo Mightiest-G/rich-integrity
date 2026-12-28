@@ -124,6 +124,19 @@ export type GameStore = {
   marks: string[];
   contrast: boolean;
   muted: boolean;
+  /** party GLBs settled (loaded, or failed into per-asset fallbacks): Start
+   * and the watch timer stay gated until this is true */
+  assetsReady: boolean;
+  /** last asset/decoder failure, shown with a Retry affordance */
+  assetsError: string | null;
+  /** bumped by the Retry button; scene loaders key off it */
+  assetsRetry: number;
+  setAssetsReady: () => void;
+  setAssetsError: (msg: string | null) => void;
+  retryAssets: () => void;
+  /** accessibility: longer QTE reaction window */
+  qteExtended: boolean;
+  toggleQteExtended: () => void;
   talk: TalkLine[];
   talkIndex: number;
   afterTalk: "explore" | "success" | null;
@@ -209,6 +222,11 @@ const acted = new Set<string>();
 /** Reaction window, counted from when the prompt is visible (GDD says 0.8s;
  *  widened for readability, playtest found 0.8s unreachable). */
 export const QTE_MS = 1400;
+export const QTE_EXTENDED_MS = 4000;
+const QTE_EXTENDED_KEY = "ri-qte-extended";
+function qteWindowMs(extended: boolean) {
+  return extended ? QTE_EXTENDED_MS : QTE_MS;
+}
 const QTE_FRAMES = 12;
 
 const TRIPPY_SKILL_MOVES: Record<string, [string, number]> = {
@@ -391,7 +409,7 @@ export const useGame = create<GameStore>((set, get) => {
     const party = { ...get().party };
     const notes: string[] = [];
     for (const id of HERO_ORDER) {
-      let hero = { ...party[id] };
+      const hero = { ...party[id] };
       hero.xp += amount;
       let guard = 0;
       while (hero.xp >= xpToNext(hero.level) && hero.level < 50 && guard++ < 8) {
@@ -503,7 +521,7 @@ export const useGame = create<GameStore>((set, get) => {
     while (guard++ < 14) {
       const s = get();
       const fs = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
-      let queue = syncQueue(fs, [...s.queue]);
+      const queue = syncQueue(fs, [...s.queue]);
       const me = fs.find((f) => f.id === queue[0]);
       if (!me) {
         endFight(true);
@@ -582,7 +600,7 @@ export const useGame = create<GameStore>((set, get) => {
 
   function sLord(lord: Fighter, fs: Fighter[], queue: string[]) {
     const s = get();
-    let lordTurns = s.lordTurns + 1;
+    const lordTurns = s.lordTurns + 1;
     let summoned = s.summoned;
     let escalated = s.escalated;
     if (lordTurns % 5 === 0) {
@@ -630,7 +648,7 @@ export const useGame = create<GameStore>((set, get) => {
       // this is only a fallback if the UI never mounts
       later(() => {
         if (get().phase === "qte") failChain();
-      }, QTE_MS + 15000);
+      }, qteWindowMs(get().qteExtended) + 15000);
       return;
     }
     rotate();
@@ -879,6 +897,31 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     marks: [],
     contrast: false,
     muted: false,
+    assetsReady: false,
+    assetsError: null,
+    assetsRetry: 0,
+    setAssetsReady: () => {
+      if (!get().assetsReady) set({ assetsReady: true });
+    },
+    setAssetsError: (msg) => {
+      if (get().assetsError !== msg) set({ assetsError: msg });
+    },
+    retryAssets: () => {
+      click();
+      set((st) => ({ assetsRetry: st.assetsRetry + 1, assetsError: null }));
+    },
+    qteExtended:
+      typeof window !== "undefined" && window.localStorage?.getItem(QTE_EXTENDED_KEY) === "1",
+    toggleQteExtended: () => {
+      click();
+      const next = !get().qteExtended;
+      try {
+        window.localStorage?.setItem(QTE_EXTENDED_KEY, next ? "1" : "0");
+      } catch {
+        /* storage unavailable; the toggle still applies this session */
+      }
+      set({ qteExtended: next });
+    },
     talk: [],
     talkIndex: 0,
     afterTalk: null,
@@ -915,7 +958,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         if (now.phase === "qte") failChain();
         else if (now.phase === "fieldqte") failField(now.field?.id ?? "");
       };
-      later(expire, QTE_MS);
+      later(expire, qteWindowMs(s.qteExtended));
     },
     field: null,
     shield: 0,
@@ -992,6 +1035,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     holdRegroupEnd: (src) => regroupHold.end(src),
 
     start: (dose) => {
+      // No loading gate meant Start could begin (and the watch tick) while
+      // the party GLBs were still streaming in.
+      if (!get().assetsReady) return;
       click();
       clearTimers();
       const flags = { ...EMPTY_FLAGS };
@@ -1258,7 +1304,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         // qte: the remounted prompt calls qteShown() and restarts the window
         return;
       }
-      if (s.phase === "explore" || s.phase === "choose" || s.phase === "enemy" || s.phase === "qte") {
+      if (s.phase === "explore" || s.phase === "choose" || s.phase === "enemy" || s.phase === "qte" || s.phase === "fieldqte") {
         click();
         clearTimers();
         regroupHold.cancel();
@@ -1638,7 +1684,11 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     tick: (dt) => {
       const s = get();
-      if (s.phase !== "explore" && s.phase !== "choose" && s.phase !== "enemy" && s.phase !== "qte") return;
+      // The watch runs during travel and battle — both QTE kinds included.
+      // It pauses for talk and the menu (pause), and never runs before the
+      // party assets have settled.
+      if (!s.assetsReady) return;
+      if (s.phase !== "explore" && s.phase !== "choose" && s.phase !== "enemy" && s.phase !== "qte" && s.phase !== "fieldqte") return;
       // Keep a full-precision clock outside the store. The store value is only
       // committed every 250ms bucket; subtracting a ~16ms frame from the stale
       // committed value never crossed a bucket, so the watch froze at 20:00.

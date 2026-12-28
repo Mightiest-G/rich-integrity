@@ -1,6 +1,6 @@
 import { useAnimations, useGLTF } from "@react-three/drei";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as THREE from "three";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
@@ -102,6 +102,11 @@ function loadMeshoptDecoder(): Promise<MeshoptDecoderApi> {
       s.onerror = () => reject(new Error(`failed to load ${MESHOPT_SRC}`));
       document.head.appendChild(s);
     });
+    // A rejected load must not be cached forever: clearing it lets the
+    // Retry button actually re-fetch the decoder script.
+    meshoptLoad.catch(() => {
+      meshoptLoad = null;
+    });
   }
   return meshoptLoad;
 }
@@ -157,23 +162,76 @@ function useModel(url: string) {
 }
 useModel.preload = (url: string) => useGLTF.preload(modelUrl(url), false, false, extendLoaders);
 
+/** Stand-in shown when one GLB fails: the rest of the world keeps rendering. */
+function AssetPlaceholder({ position }: { position?: [number, number, number] }) {
+  return (
+    <mesh position={position ?? [0, 0.7, 0]}>
+      <capsuleGeometry args={[0.28, 0.8, 4, 8]} />
+      <meshStandardMaterial color="#8a7f6a" roughness={0.9} />
+    </mesh>
+  );
+}
+
+/**
+ * Per-asset error boundary. A single failed GLB used to throw through the
+ * shared Suspense and blank the whole cast/scatter; now that asset swaps to
+ * a placeholder, the failure is reported to the overlay banner, and the
+ * party counts as settled so Start/timer are not gated forever.
+ */
+class AssetBoundary extends Component<
+  { label: string; fallback?: ReactNode; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(err: unknown) {
+    console.error(`[assets] ${this.props.label} failed to load`, err);
+    const st = useGame.getState();
+    st.setAssetsError(`(${this.props.label})`);
+    st.setAssetsReady();
+  }
+  render() {
+    if (this.state.failed) return this.props.fallback ?? <AssetPlaceholder />;
+    return this.props.children;
+  }
+}
+
 function DecoderGate({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const retry = useGame((st) => st.assetsRetry);
   useEffect(() => {
     let live = true;
     loadMeshoptDecoder().then(
       () => {
-        if (live) setReady(true);
+        if (!live) return;
+        setFailed(false);
+        setReady(true);
+        // On a retry after failure, drop cached GLB errors so the remounted
+        // loaders fetch again now that the decoder exists.
+        if (retry > 0) {
+          for (const url of PARTY_GLB) useGLTF.clear(modelUrl(url));
+          useGame.getState().setAssetsError(null);
+        }
       },
       (err) => {
         console.error(err);
+        if (!live) return;
+        // Surface it (overlay banner + Retry) and render the fallback world
+        // instead of swallowing the failure into a permanently blank scene.
+        setFailed(true);
+        const st = useGame.getState();
+        st.setAssetsError("(model decoder)");
+        st.setAssetsReady();
       },
     );
     return () => {
       live = false;
     };
-  }, []);
-  if (!ready) return null;
+  }, [retry]);
+  if (!ready && !failed) return null;
   return <>{children}</>;
 }
 
@@ -198,13 +256,15 @@ function WhenPartyReady({ children }: { children: ReactNode }) {
 
 function MarkParty() {
   useEffect(() => {
-    window.__partyReady = performance.now();
+    if (import.meta.env.DEV) window.__partyReady = performance.now();
+    useGame.getState().setAssetsReady();
   }, []);
   return null;
 }
 
 export function World() {
   const region = useGame((s) => s.region);
+  const assetsRetry = useGame((s) => s.assetsRetry);
   const meta = REGION_META[region];
   return (
     <>
@@ -228,25 +288,47 @@ export function World() {
           <meshStandardMaterial color={"#163f54"} roughness={0.9} metalness={0} />
         </mesh>
       )}
-      <DecoderGate>
+      <DecoderGate key={assetsRetry}>
       <BootLoaders />
       <Suspense fallback={null}>
         <Cast />
-        <WalterDelivered />
-        <MarkParty />
+        <AssetBoundary label="Walter">
+          <WalterDelivered />
+        </AssetBoundary>
+        <AssetBoundary label="party models" fallback={<MarkParty />}>
+          <Suspense fallback={null}>
+            <WhenPartyReady>
+              <MarkParty />
+            </WhenPartyReady>
+          </Suspense>
+        </AssetBoundary>
       </Suspense>
       <Suspense fallback={null}>
-        <WhenPartyReady>
-          <Scatter region={region} />
-          <Spots />
-          {region === "pond" && <PondDressing />}
-          {region === "castle" && <CastleShell />}
-        </WhenPartyReady>
+        <AssetBoundary
+          label="party models"
+          fallback={
+            <>
+              <Scatter region={region} />
+              <Spots />
+              {region === "pond" && <PondDressing />}
+              {region === "castle" && <CastleShell />}
+            </>
+          }
+        >
+          <WhenPartyReady>
+            <Scatter region={region} />
+            <Spots />
+            {region === "pond" && <PondDressing />}
+            {region === "castle" && <CastleShell />}
+          </WhenPartyReady>
+        </AssetBoundary>
       </Suspense>
       <Suspense fallback={null}>
-        <WhenPartyReady>
-          <Foes />
-        </WhenPartyReady>
+        <AssetBoundary label="party models" fallback={<Foes />}>
+          <WhenPartyReady>
+            <Foes />
+          </WhenPartyReady>
+        </AssetBoundary>
       </Suspense>
       </DecoderGate>
       <Driver />
@@ -395,7 +477,7 @@ function kitMaster(url: string, scene: THREE.Group, roughness: number, metalness
   return master;
 }
 
-function Kit({
+function KitModel({
   url,
   position,
   rotation,
@@ -424,6 +506,21 @@ function Kit({
   return (
     <group position={position} rotation={rotation} scale={scale}>
       <primitive object={object} />
+    </group>
+  );
+}
+
+type KitProps = Parameters<typeof KitModel>[0];
+
+/** Each prop GLB loads/fails on its own; one bad file no longer blanks the set. */
+function Kit(props: KitProps) {
+  return (
+    <group position={props.position} rotation={props.rotation} scale={props.scale}>
+      <AssetBoundary label={props.url} fallback={<AssetPlaceholder position={[0, 0.4, 0]} />}>
+        <Suspense fallback={null}>
+          <KitModel {...props} position={undefined} rotation={undefined} scale={undefined} />
+        </Suspense>
+      </AssetBoundary>
     </group>
   );
 }
@@ -758,9 +855,11 @@ function WalterWhenNear() {
   });
   if (stage < 2) return null;
   return (
-    <Suspense fallback={null}>
-      <WalterModel />
-    </Suspense>
+    <AssetBoundary label="Walter">
+      <Suspense fallback={null}>
+        <WalterModel />
+      </Suspense>
+    </AssetBoundary>
   );
 }
 
@@ -814,9 +913,11 @@ function EsmeraldaWhenNear() {
   });
   if (stage < 2) return null;
   return (
-    <Suspense fallback={null}>
-      <EsmeraldaModel />
-    </Suspense>
+    <AssetBoundary label="Esmeralda">
+      <Suspense fallback={null}>
+        <EsmeraldaModel />
+      </Suspense>
+    </AssetBoundary>
   );
 }
 
@@ -1272,10 +1373,14 @@ function Figure({ kind, position, rotation, fid }: { kind: string; position?: [n
   const tint = ENEMY_META[kind]?.tint;
   return (
     <group position={position} rotation={rotation !== undefined ? [0, rotation, 0] : undefined}>
-      {kind === "warden" && <Warden />}
-      {kind === "pusher" && <Pusher />}
-      {kind === "trippy" && <Trippy />}
-      {kind !== "warden" && kind !== "pusher" && kind !== "trippy" && <Foe kind={kind} tint={tint ?? "#666"} fid={fid} />}
+      <AssetBoundary label={kind}>
+        <Suspense fallback={null}>
+          {kind === "warden" && <Warden />}
+          {kind === "pusher" && <Pusher />}
+          {kind === "trippy" && <Trippy />}
+          {kind !== "warden" && kind !== "pusher" && kind !== "trippy" && <Foe kind={kind} tint={tint ?? "#666"} fid={fid} />}
+        </Suspense>
+      </AssetBoundary>
     </group>
   );
 }
@@ -2236,76 +2341,6 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
       else x.base.copy(x.b.quaternion);
     }
   });
-  // Inertial join blend for Pusher's Slash1-5 string. The five cuts are
-  // separate Mixamo clips: each ends in a follow-through pose up to ~140deg
-  // (hips) away from the next cut's wind-up pose, and the spin cuts rotate
-  // through the antipode of the previous pose, so a mixer crossfade flips
-  // its slerp path mid-join and whip-snaps the whole body in one frame
-  // (measured ~160deg in a single frame at Slash1->Slash2 with the old
-  // 0.12s crossfade; a longer crossfade only shrinks the flip). Instead the
-  // mixer hard-switches and this layer decays a per-bone pose offset:
-  // output = slerp(offset, identity, ease(u)) * clipPose, where offset is
-  // captured at the switch so the first frame is exactly the previous pose
-  // and the offset unwinds along a fixed axis into the new cut. No path
-  // flip, contact poses land pure (offset is ~gone by each contact), and
-  // join angular speeds stay in the clips' own range. Only bones the combo
-  // clips actually key are blended; coat/hair/twist bones stay procedural.
-  const blendBones = useMemo(() => {
-    if (who !== "pusher") return [];
-    const keyed = new Set<string>();
-    for (const c of clips) {
-      if (comboIndex(c.name) < 0) continue;
-      for (const tr of c.tracks) keyed.add(tr.name.slice(0, tr.name.lastIndexOf(".")));
-    }
-    return boneCache.map((x) => x.b).filter((b) => keyed.has(b.name));
-  }, [boneCache, clips, who]);
-  const blendSnap = useRef(new Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>());
-  const joinBlend = useRef<{
-    seq: number;
-    start: number;
-    dur: number;
-    off: Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>;
-  } | null>(null);
-  useFrame(() => {
-    if (who !== "pusher" || !blendBones.length) return;
-    const act = sim.act.pusher;
-    const ci = comboIndex(playing.current);
-    // arm on the first frame the mixer is actually playing the new cut
-    // (playing.current flips in the switch layer below, after the mixer ran)
-    if (ci >= 0 && act && act.clip === playing.current && joinBlend.current?.seq !== act.seq) {
-      const off = new Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>();
-      for (const b of blendBones) {
-        const s = blendSnap.current.get(b);
-        if (!s) continue;
-        off.set(b, { q: s.q.clone().multiply(b.quaternion.clone().invert()), p: s.p.clone() });
-      }
-      joinBlend.current = { seq: act.seq, start: sim.clock, dur: PUSHER_COMBO[ci].blend, off };
-    }
-    const jb = joinBlend.current;
-    if (jb && ci >= 0) {
-      const u = THREE.MathUtils.clamp((sim.clock - jb.start) / jb.dur, 0, 1);
-      // trapezoid-velocity ease: near-linear decay (lowest peak angular
-      // speed) with softened ends so the unwind neither jerks in nor stops dead
-      const a = 0.18;
-      const e = u < a ? (u * u) / (2 * a * (1 - a)) : u > 1 - a ? 1 - ((1 - u) * (1 - u)) / (2 * a * (1 - a)) : (u - a / 2) / (1 - a);
-      if (e < 1) {
-        for (const b of blendBones) {
-          const o = jb.off.get(b);
-          if (!o) continue;
-          b.quaternion.premultiply(o.q.clone().slerp(IDENTITY_Q, e));
-          b.position.lerpVectors(o.p, b.position, e);
-        }
-      } else joinBlend.current = null;
-    } else if (ci < 0) joinBlend.current = null;
-    // snapshot this frame's pre-procedural pose: the next join starts from it
-    for (const b of blendBones) {
-      const s = blendSnap.current.get(b);
-      if (s) {
-        s.q.copy(b.quaternion);
-        s.p.copy(b.position);
-      } else blendSnap.current.set(b, { q: b.quaternion.clone(), p: b.position.clone() });
-    }
-  });
   const fired = useRef(0);
   const trailSeq = useRef(0);
   const pending = useRef<{ at: number; to?: [number, number, number] } | null>(null);
@@ -3076,6 +3111,82 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
     };
     roll(c.lHand ?? null, c.lTwist ?? null, c.lRest);
     roll(c.rHand ?? null, c.rTwist ?? null, c.rRest);
+  });
+  // Inertial join blend for Pusher's Slash1-5 string. The five cuts are
+  // separate Mixamo clips: each ends in a follow-through pose up to ~140deg
+  // (hips) away from the next cut's wind-up pose, and the spin cuts rotate
+  // through the antipode of the previous pose, so a mixer crossfade flips
+  // its slerp path mid-join and whip-snaps the whole body in one frame
+  // (measured ~160deg in a single frame at Slash1->Slash2 with the old
+  // 0.12s crossfade; a longer crossfade only shrinks the flip). Instead the
+  // mixer hard-switches and this layer decays a per-bone pose offset:
+  // output = slerp(offset, identity, ease(u)) * clipPose, where offset is
+  // captured at the switch so the first frame is exactly the previous pose
+  // and the offset unwinds along a fixed axis into the new cut. No path
+  // flip, contact poses land pure (offset is ~gone by each contact), and
+  // join angular speeds stay in the clips' own range. Only bones the combo
+  // clips actually key are blended; coat/hair/twist bones stay procedural.
+  // This layer runs at the END of the frame (registered just before the
+  // bone-cache remember, after arm-hang/head-lag/foot-IK/cloth): the
+  // snapshot is the final rendered pose and the offset is applied over the
+  // final procedural pose, so a procedural layer switching on/off at a join
+  // no longer pops for one frame. Contact poses are unchanged (offset is
+  // ~gone by each contact).
+  const blendBones = useMemo(() => {
+    if (who !== "pusher") return [];
+    const keyed = new Set<string>();
+    for (const c of clips) {
+      if (comboIndex(c.name) < 0) continue;
+      for (const tr of c.tracks) keyed.add(tr.name.slice(0, tr.name.lastIndexOf(".")));
+    }
+    return boneCache.map((x) => x.b).filter((b) => keyed.has(b.name));
+  }, [boneCache, clips, who]);
+  const blendSnap = useRef(new Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>());
+  const joinBlend = useRef<{
+    seq: number;
+    start: number;
+    dur: number;
+    off: Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>;
+  } | null>(null);
+  useFrame(() => {
+    if (who !== "pusher" || !blendBones.length) return;
+    const act = sim.act.pusher;
+    const ci = comboIndex(playing.current);
+    // arm on the first frame the mixer is actually playing the new cut
+    // (playing.current flips in the switch layer above, after the mixer ran)
+    if (ci >= 0 && act && act.clip === playing.current && joinBlend.current?.seq !== act.seq) {
+      const off = new Map<THREE.Object3D, { q: THREE.Quaternion; p: THREE.Vector3 }>();
+      for (const b of blendBones) {
+        const s = blendSnap.current.get(b);
+        if (!s) continue;
+        off.set(b, { q: s.q.clone().multiply(b.quaternion.clone().invert()), p: s.p.clone() });
+      }
+      joinBlend.current = { seq: act.seq, start: sim.clock, dur: PUSHER_COMBO[ci].blend, off };
+    }
+    const jb = joinBlend.current;
+    if (jb && ci >= 0) {
+      const u = THREE.MathUtils.clamp((sim.clock - jb.start) / jb.dur, 0, 1);
+      // trapezoid-velocity ease: near-linear decay (lowest peak angular
+      // speed) with softened ends so the unwind neither jerks in nor stops dead
+      const a = 0.18;
+      const e = u < a ? (u * u) / (2 * a * (1 - a)) : u > 1 - a ? 1 - ((1 - u) * (1 - u)) / (2 * a * (1 - a)) : (u - a / 2) / (1 - a);
+      if (e < 1) {
+        for (const b of blendBones) {
+          const o = jb.off.get(b);
+          if (!o) continue;
+          b.quaternion.premultiply(o.q.clone().slerp(IDENTITY_Q, e));
+          b.position.lerpVectors(o.p, b.position, e);
+        }
+      } else joinBlend.current = null;
+    } else if (ci < 0) joinBlend.current = null;
+    // snapshot this frame's final pose: the next join starts from it
+    for (const b of blendBones) {
+      const s = blendSnap.current.get(b);
+      if (s) {
+        s.q.copy(b.quaternion);
+        s.p.copy(b.position);
+      } else blendSnap.current.set(b, { q: b.quaternion.clone(), p: b.position.clone() });
+    }
   });
   // remember what this frame left on each bone (see boneCache)
   useFrame(() => {
@@ -4634,7 +4745,7 @@ function Driver() {
       cam.fov = fov;
       cam.updateProjectionMatrix();
     }
-    window.__controlsTest = {
+    if (import.meta.env.DEV) window.__controlsTest = {
       getYaw: () => sim.yaw,
       getSpeed: () => sim.speed,
       getX: () => sim.x,

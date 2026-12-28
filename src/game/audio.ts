@@ -62,10 +62,39 @@ function fileUrl(name: string, music = false) {
 
 const pending = new Map<string, Promise<AudioBuffer | null>>();
 const ready = new Map<string, AudioBuffer>();
+const readyBytes = new Map<string, number>();
+let readyTotal = 0;
+// Decoded music is huge (a 3-minute stereo track is ~60 MB of PCM), so the
+// cache is byte-capped LRU: without this every region/combat/title track and
+// ambience loop stayed decoded for the whole session.
+const READY_CAP_BYTES = 128 * 1024 * 1024;
+
+function bufferBytes(buf: AudioBuffer) {
+  return buf.length * buf.numberOfChannels * 4;
+}
+
+function evictReady(keepUrl: string) {
+  if (readyTotal <= READY_CAP_BYTES) return;
+  const protectedUrls = new Set<string>([keepUrl]);
+  if (musicVoice) protectedUrls.add(musicVoice.url);
+  for (const voice of ambienceVoices) protectedUrls.add(voice.url);
+  // Map iteration is insertion order; hits re-insert, so oldest is first.
+  for (const url of [...ready.keys()]) {
+    if (readyTotal <= READY_CAP_BYTES) break;
+    if (protectedUrls.has(url)) continue;
+    readyTotal -= readyBytes.get(url) ?? 0;
+    readyBytes.delete(url);
+    ready.delete(url);
+  }
+}
 
 function loadBuffer(url: string): Promise<AudioBuffer | null> {
   const hit = ready.get(url);
-  if (hit) return Promise.resolve(hit);
+  if (hit) {
+    ready.delete(url);
+    ready.set(url, hit); // LRU touch
+    return Promise.resolve(hit);
+  }
   let job = pending.get(url);
   if (!job) {
     job = fetch(url)
@@ -80,9 +109,18 @@ function loadBuffer(url: string): Promise<AudioBuffer | null> {
       .then((buf) => {
         if (!buf) return null;
         ready.set(url, buf);
+        const bytes = bufferBytes(buf);
+        readyBytes.set(url, bytes);
+        readyTotal += bytes;
+        evictReady(url);
         return buf;
       })
-      .catch(() => null);
+      .catch(() => null)
+      .finally(() => {
+        // Never cache a settled job: a failed fetch/decode used to pin a
+        // resolved-null promise forever, so that sound could never retry.
+        if (pending.get(url) === job) pending.delete(url);
+      });
     pending.set(url, job);
   }
   return job;
@@ -317,6 +355,27 @@ function spit(buf: AudioBuffer, gain: number, rate = 1) {
     liveSfx = Math.max(0, liveSfx - 1);
   };
   src.start();
+}
+
+/**
+ * Accessible QTE prompt cue: one distinct pitch per digit (1-4 ascending),
+ * synthesized so it works even if the SFX files failed to load. The digit
+ * is also announced via aria-live in the UI; this is the ears-only channel.
+ */
+export function playQteCue(digit: number) {
+  if (!ctx || muted) return;
+  const freq = [0, 523.25, 659.25, 783.99, 1046.5][digit] ?? 660;
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  const now = ctx.currentTime;
+  o.type = "sine";
+  o.frequency.setValueAtTime(freq, now);
+  g.gain.setValueAtTime(0.09, now);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+  o.connect(g);
+  g.connect(ctx.destination);
+  o.start(now);
+  o.stop(now + 0.24);
 }
 
 function blip(kind: BlipKind) {

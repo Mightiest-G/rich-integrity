@@ -151,14 +151,17 @@ export function stripInstallParams(url) {
   return rest ? `${path}?${rest}` : path;
 }
 
-export function renderInstallPageHtml(template, { host, url } = {}) {
+export function renderInstallPageHtml(template, { host, url, site } = {}) {
   return String(template)
-    .replaceAll("{{APP_NAME}}", escapeHtml(appNameFromHost(host)))
+    .replaceAll("{{APP_NAME}}", escapeHtml(resolveOgTitle(site ?? {}, DEFAULT_APP_NAME, host)))
     .replaceAll("{{APP_URL}}", escapeHtml(stripInstallParams(url)));
 }
 
-export function renderWebManifest(hostHeader) {
-  const name = appNameFromHost(hostHeader);
+export function renderWebManifest(hostHeader, site) {
+  // The baked site identity (src/lib/og/site.json title) wins over the
+  // hostname slug: on non-grok.me hosts (e.g. *.pages.dev) the hostname
+  // alone produced the generic "Grok App" name.
+  const name = resolveOgTitle(site ?? {}, DEFAULT_APP_NAME, hostHeader);
   return JSON.stringify(
     {
       name,
@@ -180,6 +183,114 @@ export function renderWebManifest(hostHeader) {
     null,
     2,
   );
+}
+
+/**
+ * The 180x180 PWA icon, generated in code (same mark as public/favicon.svg).
+ * It used to be a committed public/__grok/icon-180.png, but the file was
+ * swallowed by the blanket *.png gitignore and never reached the repo, so
+ * the manifest icon 404'd in production. Generating it here means the dev
+ * plugin and the deployed middleware serve identical bytes with no binary
+ * asset to lose. Pure JS PNG (stored DEFLATE blocks) so it runs in the
+ * worker runtime too; ~97 KB uncompressed is fine for an icon fetched once.
+ */
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+
+function iconPixel(x, y) {
+  // favicon.svg coordinates (32x32), sampled at pixel centres
+  const u = ((x + 0.5) / 180) * 32;
+  const v = ((y + 0.5) / 180) * 32;
+  const inRoundRect = (rx, ry, w, h, r) => {
+    if (u < rx || u > rx + w || v < ry || v > ry + h) return false;
+    const cx = Math.min(Math.max(u, rx + r), rx + w - r);
+    const cy = Math.min(Math.max(v, ry + r), ry + h - r);
+    return (u - cx) ** 2 + (v - cy) ** 2 <= r * r;
+  };
+  let rgb = [0x10, 0x0e, 0x0c];
+  if (inRoundRect(10, 3, 12, 12, 6)) rgb = [0xe6, 0xc1, 0x5a];
+  if (inRoundRect(10, 17, 12, 12, 6)) rgb = [0xf3, 0xea, 0xd7];
+  if (u >= 10 && u <= 22 && v >= 14.2 && v <= 16.4) rgb = [0xc4, 0x45, 0x36];
+  if ((u - 18.6) ** 2 + (v - 22.4) ** 2 <= 2.7 ** 2) rgb = [0x3d, 0xdc, 0x7a];
+  return rgb;
+}
+
+let iconPngCache = null;
+export function renderIconPng() {
+  if (iconPngCache) return iconPngCache;
+  const size = 180;
+  const raw = new Uint8Array(size * (1 + size * 3));
+  let o = 0;
+  for (let y = 0; y < size; y++) {
+    raw[o++] = 0; // filter: none
+    for (let x = 0; x < size; x++) {
+      const [r, g, b] = iconPixel(x, y);
+      raw[o++] = r;
+      raw[o++] = g;
+      raw[o++] = b;
+    }
+  }
+  // zlib stream of stored blocks (max 65535 bytes each) + Adler-32
+  const blocks = Math.ceil(raw.length / 65535);
+  const idat = new Uint8Array(2 + raw.length + blocks * 5 + 4);
+  let p = 0;
+  idat[p++] = 0x78;
+  idat[p++] = 0x01;
+  for (let i = 0; i < blocks; i++) {
+    const chunk = raw.subarray(i * 65535, Math.min(raw.length, (i + 1) * 65535));
+    idat[p++] = i === blocks - 1 ? 1 : 0;
+    idat[p++] = chunk.length & 0xff;
+    idat[p++] = chunk.length >> 8;
+    const nlen = ~chunk.length & 0xffff;
+    idat[p++] = nlen & 0xff;
+    idat[p++] = nlen >> 8;
+    idat.set(chunk, p);
+    p += chunk.length;
+  }
+  let a = 1;
+  let b = 0;
+  for (const byte of raw) {
+    a = (a + byte) % 65521;
+    b = (b + a) % 65521;
+  }
+  new DataView(idat.buffer).setUint32(p, ((b << 16) | a) >>> 0);
+  const ihdr = new Uint8Array(13);
+  const ihdrView = new DataView(ihdr.buffer);
+  ihdrView.setUint32(0, size);
+  ihdrView.setUint32(4, size);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // colour type: RGB
+  const parts = [
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", idat),
+    pngChunk("IEND", new Uint8Array(0)),
+  ];
+  iconPngCache = Buffer.concat(parts.map((part) => Buffer.from(part)));
+  return iconPngCache;
 }
 
 export function grokPwaHeadTags(appName = DEFAULT_APP_NAME) {
@@ -258,14 +369,16 @@ export function readOgSite(cwd = process.cwd()) {
   }
 }
 
-/** Public path of an on-disk share card, or "" if neither file exists. */
-export function ogCardPublicPath(cwd = process.cwd()) {
+/** Public path of an on-disk share card, or "" if neither file exists.
+ * No cwd means no filesystem access (hermetic callers / tests). */
+export function ogCardPublicPath(cwd) {
+  if (!cwd) return "";
   if (existsSync(join(cwd, "public/og.jpg"))) return "/og.jpg";
   if (existsSync(join(cwd, "public/og.png"))) return "/og.png";
   return "";
 }
 
-function detectCustomOgCard(cwd = process.cwd(), site = {}) {
+function detectCustomOgCard(cwd, site = {}) {
   if (ogCardPublicPath(cwd)) return true;
   // Vercel runtime has no public/: trust a bake that already saw the file.
   return siteHasCustomCard(site) || Boolean(String(site.image ?? "").trim());
@@ -328,7 +441,7 @@ export function siteHasCustomCard(site = {}) {
  * Vercel: the bake (`card=custom` / `image`) because the function cannot stat public/.
  * Otherwise empty — caller emits the og.grok.me placeholder.
  */
-export function resolveOgCardAsset(site = {}, cwd = process.cwd()) {
+export function resolveOgCardAsset(site = {}, cwd) {
   return ogCardPublicPath(cwd) || (detectCustomOgCard(cwd, site) ? String(site.image ?? "").trim() || "/og.jpg" : "");
 }
 
@@ -344,7 +457,7 @@ export function grokOgHeadTags({
   appName = DEFAULT_APP_NAME,
   site = {},
   documentTitle = "",
-  cwd = process.cwd(),
+  cwd,
 } = {}) {
   const title = resolveOgTitle(site, appName, host, documentTitle);
   const publicHost = resolvePublicHost(host);
@@ -414,15 +527,21 @@ function insertBeforeHeadClose(html, snippet) {
 }
 
 export function normalizeHeadContext(ctx = {}) {
-  const cwd = ctx.cwd ?? process.cwd();
-  // Middleware passes a baked `site`. Still consult the workspace so a
-  // public/og.jpg generated after that snapshot (or missed by a wrong cwd)
-  // wins over the og.grok.me placeholder. Vercel has no public/ to read, so
-  // a correct bake is unchanged.
-  const site = applyCustomCardFromFs(
-    ctx.site !== undefined ? ctx.site : snapshotOgIdentity(cwd).site,
-    cwd,
-  );
+  // Hermetic by default: only touch the filesystem when the caller passes an
+  // explicit cwd (the Vite plugin passes the project root). Reading the real
+  // src/lib/og/site.json from process.cwd() leaked this app's identity into
+  // generic unit tests and any other cwd-dependent caller.
+  const cwd = ctx.cwd;
+  // Middleware passes a baked `site`. With an explicit cwd, still consult the
+  // workspace so a public/og.jpg generated after that snapshot wins over the
+  // og.grok.me placeholder. Vercel has no public/ to read, so a correct bake
+  // is unchanged.
+  const site = cwd
+    ? applyCustomCardFromFs(
+        ctx.site !== undefined ? ctx.site : snapshotOgIdentity(cwd).site,
+        cwd,
+      )
+    : (ctx.site ?? {});
   const appName = resolveOgTitle(site, ctx.appName ?? DEFAULT_APP_NAME, ctx.host ?? "");
   return {
     appName,

@@ -12,6 +12,7 @@ import {
   isDocumentPath,
   isInstallQuery,
   publicAppHost,
+  renderIconPng,
   renderWebManifest,
   resolveOgCardAsset,
   snapshotOgIdentity,
@@ -508,6 +509,14 @@ test("escapes host-derived values in the install page", () => {
   assert.equal(html.includes("<script>alert(1)</script>"), false);
 });
 
+test("manifest name prefers the baked site title over the hostname", () => {
+  const manifest = JSON.parse(
+    renderWebManifest("rich-integrity.pages.dev", { title: "Rich Integrity" }),
+  );
+  assert.equal(manifest.name, "Rich Integrity");
+  assert.equal(manifest.short_name, "Rich Integrity");
+});
+
 test("renders the manifest with the per-app name", () => {
   const manifest = JSON.parse(renderWebManifest("wild-race.grok.me"));
   assert.equal(manifest.name, "Wild Race");
@@ -529,8 +538,14 @@ test("nitro middleware and its bundled assets exist", () => {
   assert.match(middleware, /install-page\.html\?raw/);
   assert.match(middleware, /virtual:grok-og-identity/);
   readFileSync(join(TEMPLATE_ROOT, "scripts/install-page.html"));
-  readFileSync(join(TEMPLATE_ROOT, "public/__grok/icon-180.png"));
   readFileSync(join(TEMPLATE_ROOT, "public/__grok/install/styles.css"));
+  // The manifest icon is generated in code and served by plugin+middleware;
+  // a committed PNG was lost to the *.png gitignore and 404'd in production.
+  assert.match(middleware, /icon-180\.png/);
+  const icon = renderIconPng();
+  assert.deepEqual([...icon.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.equal(icon.readUInt32BE(16), 180);
+  assert.equal(icon.readUInt32BE(20), 180);
 });
 
 test("vite plugin bakes og identity as a virtual module", () => {

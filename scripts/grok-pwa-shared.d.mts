@@ -11,9 +11,10 @@ export declare function acceptsHtml(accept: string | null | undefined): boolean;
 export declare function stripInstallParams(url: string | null | undefined): string;
 export declare function renderInstallPageHtml(
   template: string,
-  context?: { host?: string | null; url?: string | null },
+  context?: { host?: string | null; url?: string | null; site?: OgSite },
 ): string;
-export declare function renderWebManifest(hostHeader: string | null | undefined): string;
+export declare function renderWebManifest(hostHeader: string | null | undefined, site?: OgSite): string;
+export declare function renderIconPng(): Uint8Array<ArrayBuffer>;
 export declare function grokPwaHeadTags(appName?: string): Array<[string, string]>;
 export declare const GROK_EXTENSIONS_SCRIPT_SRC: string;
 export declare function readGrokProjectId(): string;
@@ -71,7 +72,7 @@ export declare function normalizeHeadContext(ctx?: GrokHeadContext): {
   creator: string;
   creatorId: string;
   host: string;
-  cwd: string;
+  cwd: string | undefined;
   site: OgSite;
 };
 export declare function injectGrokPwaHead(html: string, ctx?: GrokHeadContext): string;
