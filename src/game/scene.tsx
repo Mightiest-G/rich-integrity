@@ -224,8 +224,20 @@ function DecoderGate({ children }: { children: ReactNode }) {
   const retry = useGame((st) => st.assetsRetry);
   useEffect(() => {
     let live = true;
+    // First-load gating (round 12): a stalled decoder script neither
+    // loads nor errors, so Start stayed disabled forever with no
+    // Retry/stand-ins. Surface it as a failure after 20 s; if it lands
+    // late, the success path below still reports it loaded.
+    const stall = window.setTimeout(() => {
+      if (!live) return;
+      setFailed(true);
+      const st = useGame.getState();
+      st.setAssetsError("(model decoder stalled)");
+      st.reportCriticalFailed("decoder", retry);
+    }, 20_000);
     loadMeshoptDecoder().then(
       () => {
+        window.clearTimeout(stall);
         if (!live) return;
         useGame.getState().reportCriticalLoaded("decoder", retry);
         setFailed(false);
@@ -238,6 +250,7 @@ function DecoderGate({ children }: { children: ReactNode }) {
         }
       },
       (err) => {
+        window.clearTimeout(stall);
         console.error(err);
         if (!live) return;
         // Surface it (overlay banner + Retry / stand-ins) and render the
@@ -251,6 +264,7 @@ function DecoderGate({ children }: { children: ReactNode }) {
     );
     return () => {
       live = false;
+      window.clearTimeout(stall);
     };
   }, [retry]);
   if (!ready && !failed) return null;
@@ -295,6 +309,22 @@ function CriticalProbe({ id, url, generation }: { id: CriticalAssetId; url: stri
 }
 
 function CriticalProbes({ generation }: { generation: number }) {
+  // First-load gating (round 12): a stalled critical GLB never settles
+  // its Suspense probe, so the gate held Start forever with no way to
+  // Retry or choose stand-ins. After 30 s, report still-pending
+  // criticals as failed (banner offers Retry / stand-ins); a download
+  // that lands late still reports loaded and re-opens the gate.
+  useEffect(() => {
+    const stall = window.setTimeout(() => {
+      const st = useGame.getState();
+      if (st.assetsRetry !== generation || st.assetsReady) return;
+      const pending = CRITICAL_GLB.filter((a) => st.assetsGate.status[a.id] === "pending");
+      if (!pending.length) return;
+      for (const a of pending) st.reportCriticalFailed(a.id, generation);
+      st.setAssetsError("(download stalled)");
+    }, 30_000);
+    return () => window.clearTimeout(stall);
+  }, [generation]);
   return (
     <>
       {CRITICAL_GLB.map((a) => (

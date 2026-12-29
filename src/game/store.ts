@@ -1072,7 +1072,12 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     assetsRetry: 0,
     reportCriticalLoaded: (id, generation) => {
       const gate = reportAssetLoaded(get().assetsGate, id, generation);
-      if (gate !== get().assetsGate) set({ assetsGate: gate, assetsReady: assetGateOpen(gate) });
+      if (gate !== get().assetsGate) {
+        const open = assetGateOpen(gate);
+        // A stalled download that finally lands re-opens the gate; the
+        // stall/failure banner must not keep claiming models failed.
+        set({ assetsGate: gate, assetsReady: open, ...(open ? { assetsError: null } : {}) });
+      }
     },
     reportCriticalFailed: (id, generation) => {
       const gate = reportAssetFailed(get().assetsGate, id, generation);

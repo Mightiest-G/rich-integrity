@@ -41,7 +41,7 @@ export function Overlay() {
  * trap Tab inside it, restore focus on close. Pair with role="dialog" /
  * aria-modal on the panel; the rest of the overlay is pointer-blocked by
  * the backdrop, and keyboard focus can no longer wander behind it. */
-function useModal<T extends HTMLElement>() {
+function useModal<T extends HTMLElement>(restoreSelector?: string) {
   const ref = useRef<T | null>(null);
   useEffect(() => {
     const el = ref.current;
@@ -73,8 +73,30 @@ function useModal<T extends HTMLElement>() {
       // Restore only when focus is still ours (inside the dialog or lost
       // to body); never yank it back from wherever the player moved it.
       const cur = document.activeElement;
-      if (prev && document.contains(prev) && (cur === document.body || el.contains(cur))) prev.focus();
+      if (!(cur === document.body || el.contains(cur))) return;
+      // Round 12: prev is often already <body> by the time this effect
+      // captured it — Save/Load makes Halted inert in the same commit,
+      // which blurs its Save button before SaveLoad mounts, and Resume /
+      // Title unmount the control that opened Halted. Prefer the
+      // caller's explicit restore target, then prev, then the first
+      // live landmark of wherever the player landed (explore Menu,
+      // battle Halt, title Continue/Start) instead of <body>.
+      const usable = (n: HTMLElement | null | undefined): n is HTMLElement =>
+        !!n && n !== document.body && document.contains(n) && !n.closest("[inert]") &&
+        !(n as HTMLButtonElement).disabled && n.getClientRects().length > 0;
+      const candidates = [
+        restoreSelector ? document.querySelector<HTMLElement>(restoreSelector) : null,
+        prev,
+        document.querySelector<HTMLElement>("[data-menu]"),
+        document.querySelector<HTMLElement>("[data-halt]"),
+        document.querySelector<HTMLElement>("[data-qte-answer]"),
+        document.querySelector<HTMLElement>("[data-continue]:not([disabled])"),
+        document.querySelector<HTMLElement>('[data-start-dose="trial"]:not([disabled])'),
+      ];
+      candidates.find(usable)?.focus();
     };
+    // restoreSelector is fixed per modal mount (SaveLoad's origin).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return ref;
 }
@@ -233,6 +255,19 @@ function Title() {
       window.removeEventListener("pointerdown", onDown, true);
     };
   }, [confirmDose, closeConfirm]);
+  // Continue/Start focus (round 12): on first load Start/Continue are
+  // disabled behind the asset gate, so focus sat on <body>; returning
+  // from Halted -> Title unmounted the focused button the same way.
+  // Once the gate opens, land on Continue when a save exists, else
+  // Start — but only from <body>, never steal a deliberate focus.
+  useEffect(() => {
+    if (!assetsReady || confirmDose) return;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const target = document.querySelector<HTMLElement>(
+      hasSave ? "[data-continue]:not([disabled])" : '[data-start-dose="trial"]:not([disabled])',
+    );
+    target?.focus();
+  }, [assetsReady, hasSave, confirmDose]);
   useEffect(() => {
     const update = () => setOffline(!navigator.onLine);
     window.addEventListener("online", update);
@@ -266,7 +301,7 @@ function Title() {
           Full three hundred
         </button>
         {hasSave && (
-          <button type="button" disabled={!assetsReady || !!confirmDose} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
+          <button type="button" data-continue disabled={!assetsReady || !!confirmDose} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
             Continue
           </button>
         )}
@@ -548,6 +583,7 @@ function ExploreControls({ hint }: { hint: string | null }) {
       <button
         type="button"
         aria-label="Recenter camera"
+        aria-keyshortcuts="r"
         title="Recenter camera (R)"
         className="pointer-events-auto absolute top-[calc(6.5rem+env(safe-area-inset-top))] right-4 grid size-11 place-items-center rounded-full bg-ink/80 text-paper leak-ring"
         onClick={recenterOrbit}
@@ -923,7 +959,7 @@ function Qte() {
         </p>
         <div className="mt-3 grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
-            <button key={n} type="button" aria-label={`Answer ${n}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
+            <button key={n} type="button" data-qte-answer aria-label={`Answer ${n}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
               {n}
             </button>
           ))}
@@ -951,7 +987,7 @@ function FieldQte() {
         </p>
         <div className="mt-3 grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
-            <button key={n} type="button" aria-label={`Answer ${n}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
+            <button key={n} type="button" data-qte-answer aria-label={`Answer ${n}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
               {n}
             </button>
           ))}
@@ -982,7 +1018,7 @@ function PauseMenu() {
   const toggleQteExtended = useGame((s) => s.toggleQteExtended);
   const antidote = useGame((s) => s.useAntidote);
   const saveOpen = useGame((s) => s.saveMenu !== null);
-  const modalRef = useModal<HTMLDivElement>();
+  const modalRef = useModal<HTMLDivElement>("[data-menu], [data-halt]");
   return (
     // Save/Load opens over Halted: Halted goes inert so pointer, Tab and
     // screen readers only see the top dialog (round 9).
@@ -1022,7 +1058,7 @@ function PauseMenu() {
           <button type="button" data-autofocus className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={resume}>Resume</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
           <button type="button" data-antidote className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={antidote}>Use antidote ({items.antidote})</button>
-          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
+          <button type="button" data-pause-save className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>{hi ? "Contrast on" : "Contrast"}</button>
           <button type="button" aria-pressed={musicMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>{musicMuted ? "Music off" : "Music on"}</button>
           <button type="button" aria-pressed={sfxMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleSfxMute}>{sfxMuted ? "Sound effects off" : "Sound effects on"}</button>
@@ -1078,7 +1114,10 @@ function SaveLoad() {
   const assetsReady = useGame((s) => s.assetsReady);
   const notices = useGame((s) => s.saveNotices);
   const canSave = from === "halted";
-  const modalRef = useModal<HTMLDivElement>();
+  // Back returns focus to the button that opened this screen (Halted's
+  // Save, or Title's Continue); a Load lands in explore and the
+  // useModal fallback chain takes over (round 12).
+  const modalRef = useModal<HTMLDivElement>(canSave ? "[data-pause-save]" : "[data-continue]");
   // Confirm closes (Cancel, Esc/B, outside click, or Overwrite): its
   // focused button unmounts, so focus fell to <body> and the Tab trap
   // (a keydown listener on the panel) never saw another Tab. Hand focus
