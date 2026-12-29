@@ -151,6 +151,20 @@ function Title() {
     if (hasSave) setConfirmDose(dose);
     else start(dose);
   };
+  // Esc closes the Start confirm like Cancel (the global Esc handler only
+  // toggles pause, which is a no-op on the title, so the modal stuck open).
+  useEffect(() => {
+    if (!confirmDose) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setConfirmDose(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [confirmDose]);
   useEffect(() => {
     const update = () => setOffline(!navigator.onLine);
     window.addEventListener("online", update);
@@ -163,7 +177,7 @@ function Title() {
   return (
     <div className="pointer-events-none flex h-full flex-col justify-end bg-gradient-to-t from-ink via-ink/80 to-transparent p-5 pb-24 md:justify-center md:p-16">
       <p className="font-sans text-xs tracking-[0.28em] text-muted uppercase">Selena's watch</p>
-      <h1 className="mt-2 max-w-xl font-display text-5xl leading-none text-paper md:text-7xl">
+      <h1 className="mt-2 max-w-[calc(100vw-10rem)] font-display text-5xl leading-none text-paper md:max-w-xl md:text-7xl">
         Rich <span className="leak-text">Integrity</span>
       </h1>
       <p className="mt-4 max-w-md font-sans text-base leading-relaxed text-paper/90">
@@ -256,7 +270,7 @@ function Title() {
       <p className="mt-3 font-sans text-xs text-muted">Field trial is twenty minutes. The full dose is five hours, as written.</p>
       <SoundHint />
       <p className="mt-2 max-w-md font-sans text-xs text-muted">Drag anywhere, or hold Look, to orbit the party all the way around.</p>
-      <LookStick recenter className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20" />
+      <LookStick recenter className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right scale-75 md:scale-100" />
     </div>
   );
 }

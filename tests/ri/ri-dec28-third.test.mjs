@@ -373,8 +373,9 @@ test("hidden tab: watch pauses, no timer jump, resume only the auto-pause", () =
   useGame.getState().setTabHidden(false);
   assert.equal(useGame.getState().phase, "qte");
 
-  // Driver charges nothing for a >1s resume frame; audio clock suspends too.
-  assert.match(code("scene.tsx"), /s\.tick\(delta > 1 \? 0 : delta\)/);
+  // Driver charges nothing for a hidden/paused resume frame (watchDelta,
+  // sixth playtest: a visible sub-1fps frame still charges); audio suspends too.
+  assert.match(code("scene.tsx"), /watchDelta\(delta, \{ hidden: document\.hidden, wasPaused: wasPaused\.current \}\)/);
   assert.match(code("Game.tsx"), /visibilitychange/);
   assert.match(code("Game.tsx"), /suspendAudioForHidden\(\)/);
   assert.match(code("Game.tsx"), /resumeAudioAfterHidden\(\)/);

@@ -20,6 +20,26 @@ export const sim = {
   act: {} as Record<string, { clip: string; until: number; seq: number; start: number; target?: [number, number, number]; tag?: "in" | "out" }>,
 };
 
+/**
+ * Seconds to charge the watch for one rendered frame.
+ * At sub-1fps a visible frame can legitimately span >1s: charging it
+ * nothing (the old rule) froze the watch entirely on slow devices.
+ * Charge the real span up to 2s, then a bounded 1s — a longer gap is a
+ * hidden/backgrounded resume (visibility auto-pause is the first guard,
+ * wasPaused the second), never a multi-second dump on the player.
+ */
+export function watchDelta(delta: number, opts: { hidden?: boolean; wasPaused?: boolean } = {}): number {
+  if (!Number.isFinite(delta) || delta <= 0 || opts.hidden || opts.wasPaused) return 0;
+  return delta <= 2 ? delta : 1;
+}
+
+/** A wall timer (enemy turn, wrath) must not fire before the player has
+ *  seen painted frames of the state it acts on — at sub-1fps a 720ms
+ *  timer otherwise resolves between frames, unseen. */
+export function timerFramesReady(framesElapsed: number, minFrames = 2): boolean {
+  return framesElapsed >= minFrames;
+}
+
 export function resetSim(x = 0, z = 11, yaw = 0) {
   sim.x = x;
   sim.z = z;

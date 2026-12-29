@@ -10,7 +10,7 @@ import { ASSET_BASE, assetUrl } from "./assets.ts";
 import { consumeTaps, joy, look as lookJoy, setProbe, steerAxis, throttleAxis } from "./input.ts";
 import { BattleFx } from "./fx.tsx";
 import { advanceClock, camPunch, fxLog, hitStopNow, hits, spawnFx, spawnHit, useBladeTrail } from "./fxCore.ts";
-import { COMBO_RUN_SPEED, COMBO_TURN_MS, ORBIT_DEFAULT, PARTY_SLOTS as SLOT_BY_ID, PUSHER_COMBO, anchors, arenaPoint, comboContacts, comboRun, joinBlendEase, lastComboContactSeq, orbit, orbitBy, playAct, recenterOrbit, resetSim, shouldArmJoinBlend, sim, tickSimTimers, zoomBy } from "./sim.ts";
+import { COMBO_RUN_SPEED, COMBO_TURN_MS, ORBIT_DEFAULT, PARTY_SLOTS as SLOT_BY_ID, PUSHER_COMBO, anchors, arenaPoint, comboContacts, comboRun, joinBlendEase, lastComboContactSeq, orbit, orbitBy, playAct, recenterOrbit, resetSim, shouldArmJoinBlend, sim, tickSimTimers, watchDelta, zoomBy } from "./sim.ts";
 import { GUARDS, movementBlocked, tryEncounter, tryExit, tryGuardEncounter, useGame } from "./store.ts";
 import type { CriticalAssetId } from "./assetGate.ts";
 import type { RegionId } from "./types.ts";
@@ -4601,6 +4601,7 @@ function Driver() {
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
   const phaseWas = useRef(useGame.getState().phase);
+  const wasPaused = useRef(false);
   useEffect(() => {
     gl.domElement.style.touchAction = "none";
   }, [gl]);
@@ -4651,12 +4652,13 @@ function Driver() {
       phaseWas.current = s.phase;
     }
     // The watch is wall-clock time: don't feed it the 50ms physics clamp, or it
-    // runs slow on any device under 20fps. A frame longer than a second is a
-    // resume from a hidden/backgrounded tab (rAF paused), not play time:
-    // charge it nothing instead of dumping a capped chunk on resume. The
-    // visibility handler also auto-pauses, so this is the belt to its braces
-    // (window blur without a visibility change takes the same path).
-    s.tick(delta > 1 ? 0 : delta);
+    // runs slow on any device under 20fps. But a visible sub-1fps frame
+    // legitimately spans >1s — charging it nothing froze the watch on slow
+    // devices. watchDelta charges the real span (bounded), and charges
+    // nothing for a hidden tab or the first frame after a pause, so a
+    // backgrounded resume never dumps its gap on the player.
+    s.tick(watchDelta(delta, { hidden: document.hidden, wasPaused: wasPaused.current }));
+    wasPaused.current = s.phase === "pause" || s.autoPaused;
     if (s.phase !== "pause") {
       let gx = 0;
       let gy = 0;

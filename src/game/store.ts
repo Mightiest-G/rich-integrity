@@ -23,7 +23,7 @@ import {
   SPOTS,
   TALKS,
 } from "./data.ts";
-import { arenaPoint, clearSimTimers, comboRun, COMBO_TURN_MS, emitComboContact, playAct, PUSHER_COMBO, PUSHER_COMBO_AT, PUSHER_COMBO_MS, resetSim, sim, simAfter } from "./sim.ts";
+import { arenaPoint, clearSimTimers, comboRun, COMBO_TURN_MS, emitComboContact, playAct, PUSHER_COMBO, PUSHER_COMBO_AT, PUSHER_COMBO_MS, resetSim, sim, simAfter, timerFramesReady } from "./sim.ts";
 import { createHold, REGROUP_HOLD_MS, RING, type HoldSource } from "./controls.ts";
 import {
   hasAnySave,
@@ -274,6 +274,19 @@ function later(fn: () => void, ms: number) {
     fn();
   }, ms);
   timers.push(id);
+}
+
+/** Wall timer that also waits for painted frames: at sub-1fps the plain
+ *  720ms enemy timer fired between frames, so the turn resolved unseen.
+ *  Re-arms in short slices until at least 2 frames have painted. Pausing
+ *  clears it like any wall timer; resume re-arms the enemy turn. */
+function laterAfterFrames(fn: () => void, ms: number) {
+  const frames0 = sim.frames;
+  const check = () => {
+    if (timerFramesReady(sim.frames - frames0)) fn();
+    else later(check, 200);
+  };
+  later(check, ms);
 }
 
 // UI-only timers (toast/float expiry, QTE fallback) that combat's
@@ -678,14 +691,14 @@ export const useGame = create<GameStore>((set, get) => {
           sLord(me, fs, queue);
         }
         set({ fighters: fs, queue, phase: "enemy", shield, shieldTurns, targetId });
-        later(() => {
+        laterAfterFrames(() => {
           if (get().phase === "enemy") runEnemy();
         }, 720);
         return;
       }
       if (me.kind === "warden" && me.channel) {
         set({ phase: "enemy" });
-        later(() => {
+        laterAfterFrames(() => {
           if (get().phase === "enemy") releaseWrath();
         }, 480);
         return;
@@ -744,7 +757,10 @@ export const useGame = create<GameStore>((set, get) => {
       // the real window starts in qteShown() once the prompt has painted;
       // this is only a fallback if the UI never mounts
       later(() => {
-        if (get().phase === "qte") failChain();
+        // Only if the prompt never painted: once qteShown() ran, its
+        // frame-aware window owns expiry — at sub-1fps 12 painted frames
+        // outlast this wall fallback, which used to fail the chain unseen.
+        if (get().phase === "qte" && !qteWindow) failChain();
       }, qteWindowMs(get().qteExtended) + 15000);
       return;
     }
@@ -1028,7 +1044,12 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         set({ phase: back });
         // A held combo (holdDone) resumes on the sim clock by itself;
         // only a plain enemy turn needs its wall timer re-armed.
-        if (back === "enemy" && !holdDone) later(() => get().phase === "enemy" && runEnemy(), 400);
+        if (back === "enemy" && !holdDone) {
+          // A pause-potion revive queues the hero ahead of the pending
+          // enemy: hand them the turn now instead of re-arming the enemy.
+          if (current()?.side === "party") beginTurn();
+          else laterAfterFrames(() => get().phase === "enemy" && runEnemy(), 400);
+        }
         // qte: the remounted prompt calls qteShown(), which spends only
         // the time that was left when the tab hid
       }
@@ -1510,7 +1531,12 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         // A held combo (holdDone) resumes on the sim clock by itself —
         // calling it here used to finish the turn and cancel the
         // remaining cuts. Only a plain enemy turn re-arms its timer.
-        if (back === "enemy" && !holdDone) later(() => get().phase === "enemy" && runEnemy(), 400);
+        if (back === "enemy" && !holdDone) {
+          // A pause-potion revive queues the hero ahead of the pending
+          // enemy: hand them the turn now instead of re-arming the enemy.
+          if (current()?.side === "party") beginTurn();
+          else laterAfterFrames(() => get().phase === "enemy" && runEnemy(), 400);
+        }
         // qte: the remounted prompt calls qteShown(), which spends only
         // the time that was left when the menu opened
         return;
@@ -1889,8 +1915,24 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           const actual = Math.min(target.vigorMax, target.vigor + Math.round(target.vigorMax * 0.35)) - target.vigor;
           if (actual <= 0) return note("Everyone is already at full vigor.");
           const fighters = s.fighters.map((f) => (f.id === target.id ? { ...f, vigor: f.vigor + actual } : f));
+          // A revived fighter must rejoin the turn queue now, not whenever
+          // the next syncQueue happens to run: until then they were absent
+          // from the turn-order display yet targetable (enemies pick the
+          // lowest vigor, so the revived hero was re-downed before acting).
+          // Put them next — or first when an enemy turn was about to resume,
+          // so they act before that enemy can target them again; the enemy
+          // keeps its turn right after. Clear their acted mark so a chain
+          // can hand them the turn too.
+          let queue = syncQueue(fighters, [...s.queue]);
+          if (target.vigor <= 0) {
+            acted.delete(target.id);
+            queue = queue.filter((id) => id !== target.id);
+            if (s.phase === "pause" && s.pausedFrom === "enemy") queue.unshift(target.id);
+            else queue.splice(Math.min(1, queue.length), 0, target.id);
+          }
           set({
             fighters,
+            queue,
             party: copyBack(fighters),
             items: { ...s.items, potion: s.items.potion - 1 },
           });
