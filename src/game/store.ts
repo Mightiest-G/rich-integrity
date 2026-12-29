@@ -1963,7 +1963,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       if (s.items.antidote <= 0) return note("No antidote.");
       if (s.phase === "choose") {
         const me = current();
-        if (!me || me.poison <= 0) return note("No poison to clear.");
+        if (!me || me.side !== "party" || me.vigor <= 0 || me.poison <= 0) return note("No poison to clear.");
         commit((fs, actor) => {
           actor.poison = 0;
           set({ items: { ...get().items, antidote: get().items.antidote - 1 } });
@@ -1977,7 +1977,10 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       if (s.phase === "pause" || s.phase === "explore") {
         // Feedback in every phase (was a silent no-op outside choose):
         // clear the most-poisoned live fighter, or say there is none.
-        const live = s.fighters.filter((f) => f.side === "party" && f.poison > 0);
+        // Dead fighters keep their poison counter but cannot chew: the
+        // most-poisoned pick used to waste the antidote on a corpse while
+        // a living poisoned hero kept ticking. Vigor is the liveness test.
+        const live = s.fighters.filter((f) => f.side === "party" && f.vigor > 0 && f.poison > 0);
         if (!live.length) return note("No poison to clear.");
         const target = live.slice().sort((a, b) => b.poison - a.poison)[0];
         set({
@@ -1992,8 +1995,11 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     },
 
     pickTarget: (id) => {
-      const f = get().fighters.find((x) => x.id === id);
-      if (!f || f.vigor <= 0) return note("That foe is already down.");
+      const s = get();
+      const f = s.fighters.find((x) => x.id === id);
+      if (!f || f.side !== "enemy") return note("Pick a foe to target.");
+      if (f.vigor <= 0) return note("That foe is already down.");
+      if (s.phase !== "choose") return note("Targets change on your turn.");
       set({ targetId: id });
     },
 
