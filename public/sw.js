@@ -18,8 +18,11 @@
 // - Game files on the R2 asset origin (models, audio, decoder) and the
 //   Google Fonts files: cache-first runtime caching in a stable cache,
 //   so regions and tracks already fetched keep working offline across
-//   deploys. Versioned URLs (?v=) keep this from serving stale models
-//   after an asset bump.
+//   deploys. Versioned URLs (?v=) are matched EXACTLY (the audio range
+//   path used ignoreSearch, so a ?v= bump kept serving the old file
+//   forever), and stale generations of a versioned asset are pruned:
+//   on activation (keep the highest ?v= per path) and whenever a newer
+//   version is written. The runtime cache otherwise grew forever.
 // - Audio range requests are answered 206 from the cached full file
 //   (fetching and caching it whole first when needed) instead of
 //   bypassing the cache, which broke offline playback.
@@ -40,13 +43,82 @@ var PRECACHE = [
   "/__grok/icon-512.png",
 ];
 
+/* Versioned R2 assets carry ?v=N. Entries for the same path at another
+   version are stale generations: prune them so the runtime cache holds
+   one copy per asset instead of every version ever fetched. Fonts and
+   other query strings are untouched (only the asset origin, only ?v=). */
+function versionOf(url) {
+  var v = url.searchParams.get("v");
+  var n = v === null ? NaN : Number(v);
+  return isNaN(n) ? null : n;
+}
+
+function pruneStaleVersions(cache, keepUrl) {
+  var keep = new URL(keepUrl);
+  if (keep.origin !== ASSET_ORIGIN || versionOf(keep) === null) return Promise.resolve();
+  return cache.keys().then(function (requests) {
+    return Promise.all(
+      requests
+        .filter(function (req) {
+          var u = new URL(req.url);
+          return (
+            u.origin === ASSET_ORIGIN &&
+            u.pathname === keep.pathname &&
+            u.href !== keep.href &&
+            versionOf(u) !== null &&
+            versionOf(u) < versionOf(keep)
+          );
+        })
+        .map(function (req) {
+          return cache.delete(req);
+        }),
+    );
+  });
+}
+
+/* Activation sweep for generations cached before pruning existed: per
+   versioned path keep only the highest ?v=. */
+function pruneRuntimeGenerations() {
+  return caches
+    .open(RUNTIME_CACHE)
+    .then(function (cache) {
+      return cache.keys().then(function (requests) {
+        var best = {};
+        requests.forEach(function (req) {
+          var u = new URL(req.url);
+          var v = u.origin === ASSET_ORIGIN ? versionOf(u) : null;
+          if (v === null) return;
+          if (!best[u.pathname] || v > best[u.pathname].v) best[u.pathname] = { v: v, href: u.href };
+        });
+        return Promise.all(
+          requests
+            .filter(function (req) {
+              var u = new URL(req.url);
+              var v = u.origin === ASSET_ORIGIN ? versionOf(u) : null;
+              return v !== null && best[u.pathname] && u.href !== best[u.pathname].href;
+            })
+            .map(function (req) {
+              return cache.delete(req);
+            }),
+        );
+      });
+    })
+    .catch(function () {
+      return undefined;
+    });
+}
+
 function cachePut(cacheName, request, response) {
   if (!response || (response.status !== 200 && response.type !== "opaque")) return Promise.resolve();
   var copy = response.clone();
+  var url = typeof request === "string" ? request : request.url;
   return caches
     .open(cacheName)
     .then(function (cache) {
-      return cache.put(request, copy);
+      return cache.put(request, copy).then(function () {
+        if (cacheName === RUNTIME_CACHE) return pruneStaleVersions(cache, url);
+        return undefined;
+      });
     })
     .catch(function () {
       // Quota or a partial response: offline support degrades, the game
@@ -148,6 +220,9 @@ self.addEventListener("activate", function (event) {
         );
       })
       .then(function () {
+        return pruneRuntimeGenerations();
+      })
+      .then(function () {
         return self.clients.claim();
       }),
   );
@@ -201,11 +276,19 @@ function networkFirst(request, cacheKey) {
    works offline instead of bypassing the cache entirely. */
 function rangeFromCache(request, cacheName) {
   return caches.open(cacheName).then(function (cache) {
-    return cache.match(request.url, { ignoreSearch: true }).then(function (full) {
+    // Exact URL match: ignoreSearch here served the previous ?v=
+    // generation of an audio file forever after an asset bump.
+    return cache.match(request.url).then(function (full) {
       if (full) return full;
       return fetch(request.url).then(function (res) {
         if (!res.ok) return res;
-        cache.put(request.url, res.clone()).catch(function () {});
+        cache
+          .put(request.url, res.clone())
+          .then(function () {
+            if (cacheName === RUNTIME_CACHE) return pruneStaleVersions(cache, request.url);
+            return undefined;
+          })
+          .catch(function () {});
         return res;
       });
     });

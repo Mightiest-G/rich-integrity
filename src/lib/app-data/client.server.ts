@@ -278,7 +278,9 @@ function tokenIdentityKey(token: string): string {
             .digest("base64url");
         }
       }
-    } catch {}
+    } catch {
+      // not a JWT-shaped token; fall through to the opaque-token hash
+    }
   }
   return createHash("sha256").update(token).digest("base64url");
 }

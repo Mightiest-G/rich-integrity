@@ -39,7 +39,6 @@ export function spellCost(id: HeroId, level: number, cost: number): number {
 
 export function enemyBuild(kind: string, level: number, suffix = ""): Fighter {
   const meta = ENEMY_META[kind] ?? ENEMY_META.imp;
-  const g = 0.72 + level * 0.085;
   const bias = meta.bias;
   const vigorMax = Math.round((52 + level * 13) * bias);
   return {

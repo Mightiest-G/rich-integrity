@@ -2,14 +2,14 @@ import { FlaskConical, Pause, RotateCcw } from "lucide-react";
 import { REGROUP_HOLD_MS, RING, RING_KEYS, RING_LABELS, activateRing, type RingId } from "./controls.ts";
 import type { Save, SaveWhere } from "./saves.ts";
 import React, { useEffect, useLayoutEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ENCOUNTERS, HEROES, HERO_ORDER, JOKES, REGION_META, SKILLS, SPOTS, objective, skillsFor } from "./data.ts";
+import { ENCOUNTERS, HEROES, HERO_ORDER, JOKES, REGION_META, SPOTS, objective, skillsFor } from "./data.ts";
 import { joy, look } from "./input.ts";
 import { anchors, recenterOrbit, sim } from "./sim.ts";
 import { playQteCue } from "./audio.ts";
 import { crackStage, formatTime, useGame } from "./store.ts";
 import { failedCritical } from "./assetGate.ts";
 import { heroStats, xpToNext } from "./stats.ts";
-import type { HeroId } from "./types.ts";
+import type { Dose, HeroId } from "./types.ts";
 
 export function Overlay() {
   const phase = useGame((s) => s.phase);
@@ -144,6 +144,13 @@ function Title() {
   const toggleMusicMute = useGame((s) => s.toggleMusicMute);
   const toggleSfxMute = useGame((s) => s.toggleSfxMute);
   const [offline, setOffline] = useState(() => typeof navigator !== "undefined" && !navigator.onLine);
+  // Start writes a fresh autosave checkpoint; with a save present that
+  // silently replaced the run Continue would load. Confirm first.
+  const [confirmDose, setConfirmDose] = useState<Dose | null>(null);
+  const requestStart = (dose: Dose) => {
+    if (hasSave) setConfirmDose(dose);
+    else start(dose);
+  };
   useEffect(() => {
     const update = () => setOffline(!navigator.onLine);
     window.addEventListener("online", update);
@@ -167,10 +174,10 @@ function Title() {
         W forward, A turns left, D turns right, S back. The watch runs during travel and battle. It pauses for talk and the menu.
       </p>
       <div className="pointer-events-auto mt-6 flex flex-wrap gap-3">
-        <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => start("trial")}>
+        <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => requestStart("trial")}>
           Start
         </button>
-        <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => start("full")}>
+        <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => requestStart("full")}>
           Full three hundred
         </button>
         {hasSave && (
@@ -203,6 +210,37 @@ function Title() {
           {sfxMuted ? "Sound effects off" : "Sound effects on"}
         </button>
       </div>
+      {confirmDose && (
+        <div
+          role="alertdialog"
+          aria-label="Start a new run?"
+          data-start-confirm
+          className="pointer-events-auto mt-4 max-w-md rounded-2xl bg-ink/95 px-4 py-3 ring-2 ring-paper"
+        >
+          <p className="font-display text-xl text-paper">Start a new run?</p>
+          <p className="font-sans text-sm text-muted">
+            The autosave will be replaced by the new {confirmDose === "full" ? "full three hundred" : "20-minute trial"} run.
+            Manual slots stay.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button type="button" autoFocus data-start-cancel className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={() => setConfirmDose(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              data-start-overwrite
+              className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring"
+              onClick={() => {
+                const dose = confirmDose;
+                setConfirmDose(null);
+                start(dose);
+              }}
+            >
+              Start new run
+            </button>
+          </div>
+        </div>
+      )}
       {offline && (
         <p role="status" className="mt-3 font-sans text-sm text-paper/90">
           Offline. The saved game shell is running; models and sounds already fetched still work.
@@ -774,6 +812,8 @@ function FieldQte() {
 
 function PauseMenu() {
   const party = useGame((s) => s.party);
+  const fighters = useGame((s) => s.fighters);
+  const toast = useGame((s) => s.toast);
   const flags = useGame((s) => s.flags);
   const items = useGame((s) => s.items);
   const marks = useGame((s) => s.marks);
@@ -798,17 +838,29 @@ function PauseMenu() {
           {HERO_ORDER.map((id) => {
             const h = party[id];
             const stats = heroStats(id, h.level, flags);
+            // Paused mid-battle, fighters carry live vigor/div; s.party is
+            // the stale pre-battle copy the menu used to display.
+            const live = fighters.find((f) => f.id === id);
+            const vigor = live ? live.vigor : h.vigor;
+            const div = live ? live.div : h.div;
+            const vigorMax = live ? live.vigorMax : stats.vigorMax;
+            const divMax = live ? live.divMax : stats.divMax;
             return (
               <li key={id}>
-                <p className="font-sans text-sm text-paper">{HEROES[id].name} · Lv {h.level} · {HEROES[id].role}</p>
+                <p className="font-sans text-sm text-paper">{HEROES[id].name} · Lv {live?.level ?? h.level} · {HEROES[id].role}</p>
                 <p className="font-sans text-xs text-muted">
-                  Vigor {h.vigor}/{stats.vigorMax} · Divination {h.div}/{stats.divMax} · Atk {stats.atk} · Def {stats.def} · Education {h.xp}/{xpToNext(h.level)}
+                  Vigor {vigor}/{vigorMax} · Divination {div}/{divMax} · Atk {stats.atk} · Def {stats.def} · Education {h.xp}/{xpToNext(h.level)}
                 </p>
               </li>
             );
           })}
         </ul>
         <p className="mt-4 font-sans text-sm text-paper">Potions {items.potion} · Antidotes {items.antidote}</p>
+        {toast && (
+          <p role="status" className="mt-2 rounded-full bg-paper/10 px-3 py-1.5 font-sans text-sm text-paper">
+            {toast}
+          </p>
+        )}
         {marks.length > 0 && <p className="mt-1 font-sans text-xs text-muted">{marks.join(" · ")}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
           <button type="button" className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={resume}>Resume</button>
@@ -985,6 +1037,7 @@ function GameOver() {
 function Success() {
   const title = useGame((s) => s.toTitle);
   const again = useGame((s) => s.start);
+  const dose = useGame((s) => s.dose);
   return (
     <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/75 p-5">
       <div className="max-w-lg text-center">
@@ -992,7 +1045,7 @@ function Success() {
         <h2 className="mt-2 font-display text-4xl text-paper">Dad, I got the medicine!</h2>
         <p className="mt-3 font-sans text-base text-paper/90">Walter's breath catches, then deepens. The cracked pill holds.</p>
         <div className="mt-6 flex justify-center gap-3">
-          <button type="button" className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink" onClick={() => again("trial")}>Again</button>
+          <button type="button" className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink" onClick={() => again(dose)}>Again</button>
           <button type="button" className="min-h-12 rounded-full px-5 font-sans text-paper leak-ring" onClick={title}>Main menu</button>
         </div>
       </div>
@@ -1059,4 +1112,3 @@ function Toast() {
   );
 }
 
-export const SKILL_COUNT = SKILLS.length;

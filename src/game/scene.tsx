@@ -8,7 +8,8 @@ import { MeshoptSimplifier } from "meshoptimizer";
 import { ENCOUNTERS, ENEMY_META, POND, REGION_META, SPOTS, inDeepWater } from "./data.ts";
 import { ASSET_BASE, assetUrl } from "./assets.ts";
 import { consumeTaps, joy, look as lookJoy, setProbe, steerAxis, throttleAxis } from "./input.ts";
-import { advanceClock, BattleFx, camPunch, fxLog, hitStopNow, hits, spawnFx, spawnHit, useBladeTrail } from "./fx.tsx";
+import { BattleFx } from "./fx.tsx";
+import { advanceClock, camPunch, fxLog, hitStopNow, hits, spawnFx, spawnHit, useBladeTrail } from "./fxCore.ts";
 import { COMBO_RUN_SPEED, COMBO_TURN_MS, ORBIT_DEFAULT, PARTY_SLOTS as SLOT_BY_ID, PUSHER_COMBO, anchors, arenaPoint, comboContacts, comboRun, joinBlendEase, lastComboContactSeq, orbit, orbitBy, playAct, recenterOrbit, resetSim, shouldArmJoinBlend, sim, tickSimTimers, zoomBy } from "./sim.ts";
 import { GUARDS, movementBlocked, tryEncounter, tryExit, tryGuardEncounter, useGame } from "./store.ts";
 import type { CriticalAssetId } from "./assetGate.ts";
@@ -1222,7 +1223,7 @@ function keepCameraOut(pos: THREE.Vector3) {
 // from above, dropped her whole body to ~40% opacity. The camera now slides
 // around the party instead, so materials stay solid. One restore pass clears
 // a fade left on by a hot reload.
-export const fadeDebug: Record<string, number> = {};
+const fadeDebug: Record<string, number> = {};
 function fadeNearCamera(g: THREE.Group | null, id: string) {
   if (!g) return;
   fadeDebug[id] = 1;
@@ -1261,7 +1262,7 @@ function Cast() {
   const p = useRef<THREE.Group>(null);
   const t = useRef<THREE.Group>(null);
   const size = useThree((s) => s.size);
-  useFrame(({ clock, camera }) => {
+  useFrame(({ camera }) => {
     // anchors for damage numbers: party groups + arena foe slots
     const st = useGame.getState();
     const put = (id: string, x: number, y: number, z: number, dx = 0) => {
@@ -1912,7 +1913,7 @@ function addScalpCap(root: THREE.Object3D) {
 // on the shared cached geometry, so every clone benefits. Index-only, so
 // skinning attributes are untouched.
 const decimated = new WeakSet<THREE.BufferGeometry>();
-export const decimateLog: { name: string; from: number; to: number }[] = [];
+const decimateLog: { name: string; from: number; to: number }[] = [];
 function decimateHeavy(root: THREE.Object3D) {
   const jobs: THREE.Mesh[] = [];
   root.traverse((o) => {
@@ -2023,7 +2024,7 @@ function pickClip(who: "warden" | "pusher") {
 // Hand-bone offsets. Gun: barrel +Z, grip -Y. Sword: blade and grip +Y.
 // Basis puts the barrel / blade along the fist (hand local +X is the curl
 // tunnel for the sword; gun barrel follows hand +Y, grip along hand X).
-export const WEAPON_CFG = {
+const WEAPON_CFG = {
   warden: { url: GUN_URL, pos: [0.055, 0.085, 0.02] as V3, rot: [0, 0, 0] as V3, scale: 1 },
   pusher: { url: SWORD_URL, pos: [-0.05, 0.08, 0.015] as V3, rot: [0, 0, 0] as V3, scale: 0.7 },
 };
@@ -2061,29 +2062,7 @@ const RIGHT_GRIP: [string, THREE.Quaternion][] = [
 ];
 const wv = new THREE.Vector3();
 const wv2 = new THREE.Vector3();
-const axisA = new THREE.Vector3();
-const axisB = new THREE.Vector3();
-const axisQ = new THREE.Quaternion();
-const axisP = new THREE.Quaternion();
-const axisS = new THREE.Quaternion();
 
-// Swing `bone` so its local axis points along `dirWorld`, keeping the current twist.
-function pointAxis(bone: THREE.Object3D, localAxis: THREE.Vector3, dirWorld: THREE.Vector3) {
-  const parent = bone.parent;
-  if (!parent) return;
-  bone.updateWorldMatrix(true, false);
-  parent.getWorldQuaternion(axisP);
-  bone.getWorldQuaternion(axisQ);
-  axisA.copy(localAxis).applyQuaternion(axisQ).normalize();
-  axisB.copy(dirWorld).normalize();
-  const dot = THREE.MathUtils.clamp(axisA.dot(axisB), -1, 1);
-  if (dot > 0.999) return;
-  if (dot < -0.999) {
-    const perp = Math.abs(axisA.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
-    axisS.setFromAxisAngle(perp.cross(axisA).normalize(), Math.PI);
-  } else axisS.setFromUnitVectors(axisA, axisB);
-  bone.quaternion.copy(axisP.invert().multiply(axisS.multiply(axisQ)));
-}
 
 // Ground distance one Walk/Run cycle covers, measured from the stance: how
 // fast the planted toe sweeps back under the hips (root space, clip time)
@@ -2236,7 +2215,7 @@ function swingEnvelope(t: number) {
   return 1 - smooth01((t - 0.56) / 0.28);
 }
 /** Ground offset (m, toward the target) of Pusher's slash footwork. */
-export function slashStep(t: number, reach: number) {
+function slashStep(t: number, reach: number) {
   const back = t < 0.14 ? smooth01(t / 0.14) : 1 - smooth01((t - 0.14) / 0.14);
   const fwdK = t < 0.5 ? smooth01((t - 0.12) / 0.18) : 1 - smooth01((t - 0.5) / 0.3);
   return reach * fwdK - 0.09 * back;
@@ -2333,7 +2312,7 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
     });
     if (who === "pusher") addScalpCap(clone);
     return clone;
-  }, [gltf.scene]);
+  }, [gltf.scene, who]);
   const root = useThree((st) => st.scene);
   // attach in an effect (not in useMemo: StrictMode can build a throwaway
   // clone, and re-parenting there left the prop on the discarded skeleton)
@@ -3019,7 +2998,7 @@ function Actor({ url, who }: { url: string; who: "warden" | "pusher" }) {
     idle.reset().play();
     playing.current = "Idle";
     clipNow[who] = "Idle";
-  }, [actions]);
+  }, [actions, who]);
   useFrame(() => {
     // time Walk/Run to the real ground speed so planted feet don't slide
     // (both of them while they crossfade)

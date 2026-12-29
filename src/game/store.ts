@@ -338,13 +338,17 @@ let preciseRemaining: number | null = null;
 export const useGame = create<GameStore>((set, get) => {
   function snapshot(pos = true): Save {
     const s = get();
+    // Mid-battle (paused) the fighters carry the live vigor/div; s.party is
+    // the stale pre-battle copy. Saving the stale copy was a free full heal
+    // on load (save-scum escape), so a battle save writes live health.
+    const live = s.fighters.some((f) => f.side === "party") ? copyBack(s.fighters) : s.party;
     return {
       v: 1,
       region: s.region,
       party: {
-        warden: { ...s.party.warden },
-        pusher: { ...s.party.pusher },
-        trippy: { ...s.party.trippy },
+        warden: { ...live.warden },
+        pusher: { ...live.pusher },
+        trippy: { ...live.trippy },
       },
       items: { ...s.items },
       flags: { ...s.flags },
@@ -432,6 +436,11 @@ export const useGame = create<GameStore>((set, get) => {
       escalated: false,
       crackSeen: crackOf(save.remainingMs, save.durationMs),
       hasSave: true,
+      autoPaused: false,
+      saveMenu: null,
+      saveConfirm: null,
+      failReason: "wipe",
+      joke: JOKES[save.region],
     });
   }
 
@@ -459,14 +468,6 @@ export const useGame = create<GameStore>((set, get) => {
 
   function current(s = get()): Fighter | undefined {
     return s.fighters.find((f) => f.id === s.queue[0]);
-  }
-
-  function patchFighters(mut: (fs: Fighter[], s: GameStore) => void, extra?: Partial<GameStore>) {
-    const s = get();
-    const fs = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
-    const draft = { ...s, fighters: fs, ...extra };
-    mut(fs, draft);
-    set({ ...extra, fighters: fs, shield: draft.shield, shieldTurns: draft.shieldTurns, summoned: draft.summoned, escalated: draft.escalated, lordTurns: draft.lordTurns, chain: draft.chain, queue: draft.queue, targetId: draft.targetId, log: draft.log });
   }
 
   function syncQueue(fs: Fighter[], queue: string[]) {
@@ -522,6 +523,13 @@ export const useGame = create<GameStore>((set, get) => {
         failReason: "wipe",
         joke: JOKES[s.region],
         party: copyBack(s.fighters),
+        shield: 0,
+        shieldTurns: 0,
+        lordTurns: 0,
+        summoned: false,
+        escalated: false,
+        spellOpen: false,
+        chain: 0,
       });
       return;
     }
@@ -539,7 +547,7 @@ export const useGame = create<GameStore>((set, get) => {
       marks.add("Dose delivered");
       playSfx("Boss Defeat Fanfare");
       playSfx("Boss Roar Castle");
-      set({ party, defeated, marks: [...marks], phase: "success", fighters: [], queue: [] });
+      set({ party, defeated, marks: [...marks], phase: "success", fighters: [], queue: [], encounterId: null, targetId: null, shield: 0, shieldTurns: 0, lordTurns: 0, summoned: false, escalated: false, spellOpen: false, chain: 0 });
       grantXp(xp);
       say(
         [
@@ -575,6 +583,13 @@ export const useGame = create<GameStore>((set, get) => {
       queue: [],
       spellOpen: false,
       encounterId: null,
+      targetId: null,
+      shield: 0,
+      shieldTurns: 0,
+      lordTurns: 0,
+      summoned: false,
+      escalated: false,
+      chain: 0,
       floats: [],
     });
     const levels = grantXp(xp);
@@ -1205,13 +1220,22 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       if (!get().assetsReady) return;
       click();
       clearTimers();
+      holdDone = null;
+      qteWindow = null;
+      acted.clear();
+      regroupHold.cancel();
       const flags = { ...EMPTY_FLAGS };
       const durationMs = dose === "full" ? FULL_MS : TRIAL_MS;
       const party = freshParty(flags);
       preciseRemaining = durationMs;
       resetSim(0, 11, 0);
+      // Full reset: Title -> Start after a Lord fight used to leak the
+      // shield pool, lordTurns/summoned/escalated, the victory card, a
+      // field QTE and the success/game-over end state into the new run.
       set({
         phase: "explore",
+        pausedFrom: "explore",
+        autoPaused: false,
         region: "forest",
         dose,
         durationMs,
@@ -1222,14 +1246,31 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         defeated: [],
         marks: [],
         talk: [],
+        talkIndex: 0,
+        afterTalk: null,
         toast: null,
         fighters: [],
         queue: [],
         chain: 0,
         log: [],
+        floats: [],
         crackSeen: 0,
         spellOpen: false,
         encounterId: null,
+        targetId: null,
+        victory: null,
+        field: null,
+        shield: 0,
+        shieldTurns: 0,
+        lordTurns: 0,
+        summoned: false,
+        escalated: false,
+        failReason: "wipe",
+        joke: JOKES.forest,
+        saveMenu: null,
+        saveConfirm: null,
+        ringFocus: 0,
+        spellFocus: 0,
       });
       checkpoint(true);
       later(() => {
@@ -1516,7 +1557,31 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       holdDone = null;
       qteWindow = null;
       regroupHold.cancel();
-      set({ phase: "title", fighters: [], talk: [], saveMenu: null, saveConfirm: null });
+      acted.clear();
+      set({
+        phase: "title",
+        pausedFrom: "explore",
+        autoPaused: false,
+        fighters: [],
+        queue: [],
+        encounterId: null,
+        targetId: null,
+        spellOpen: false,
+        chain: 0,
+        talk: [],
+        talkIndex: 0,
+        afterTalk: null,
+        victory: null,
+        field: null,
+        shield: 0,
+        shieldTurns: 0,
+        lordTurns: 0,
+        summoned: false,
+        escalated: false,
+        floats: [],
+        saveMenu: null,
+        saveConfirm: null,
+      });
     },
 
     // Retry: the most recently written of the autosave and the 3 manual slots (by write
@@ -1772,6 +1837,14 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           queue: [],
           party: copyBack(s.fighters),
           encounterId: null,
+          targetId: null,
+          spellOpen: false,
+          chain: 0,
+          shield: 0,
+          shieldTurns: 0,
+          lordTurns: 0,
+          summoned: false,
+          escalated: false,
         });
         note("You regroup and slip back.");
         playSfx("Portal Whoosh");
@@ -1786,28 +1859,61 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     usePotion: () => {
       const s = get();
       if (s.items.potion <= 0) return note("No potions.");
+      const nameOf = (id: HeroId) => (id === "warden" ? "Warden" : id === "pusher" ? "Pusher S" : "Trippy");
       if (s.phase === "choose") {
+        const me0 = current(s);
+        if (!me0 || me0.side !== "party") return;
+        // Truthful heal: only what actually lands, and a full-vigor actor
+        // does not waste the potion (or the turn).
+        const actual = Math.min(me0.vigorMax, me0.vigor + Math.round(me0.vigorMax * 0.35)) - me0.vigor;
+        if (actual <= 0) return note(`${me0.name} is already at full vigor.`);
         commit((fs, me) => {
-          const heal = Math.round(me.vigorMax * 0.35);
-          me.vigor = Math.min(me.vigorMax, me.vigor + heal);
+          me.vigor = Math.min(me.vigorMax, me.vigor + Math.round(me.vigorMax * 0.35));
           set({ items: { ...get().items, potion: get().items.potion - 1 } });
-          pushLog(`${me.name} takes a potion. +${heal}.`);
-          float(`+${heal}`, "heal", me.id);
+          pushLog(`${me.name} takes a potion. +${actual}.`);
+          float(`+${actual}`, "heal", me.id);
           playSfx("Healing Potion Drink", "heal");
           void fs;
         });
         return;
       }
       if (s.phase === "pause" || s.phase === "explore") {
+        // Paused mid-battle the fighters are the live party; healing the
+        // stale pre-battle s.party wasted the potion (copyBack overwrote
+        // it on flee/end) while the toast claimed +94. Heal the most hurt
+        // fighter (a downed one can be lifted), sync s.party from the
+        // fighters so the pause menu and any battle save show live health.
+        const live = s.fighters.filter((f) => f.side === "party");
+        if (live.length) {
+          const target = live.slice().sort((a, b) => a.vigor / a.vigorMax - b.vigor / b.vigorMax)[0];
+          const actual = Math.min(target.vigorMax, target.vigor + Math.round(target.vigorMax * 0.35)) - target.vigor;
+          if (actual <= 0) return note("Everyone is already at full vigor.");
+          const fighters = s.fighters.map((f) => (f.id === target.id ? { ...f, vigor: f.vigor + actual } : f));
+          set({
+            fighters,
+            party: copyBack(fighters),
+            items: { ...s.items, potion: s.items.potion - 1 },
+          });
+          playSfx("Healing Potion Drink", "heal");
+          note(`${nameOf(target.id as HeroId)} drinks. +${actual}.`);
+          return;
+        }
         const party = { ...s.party };
-        const id = HERO_ORDER.slice().sort((a, b) => party[a].vigor - party[b].vigor)[0];
+        const id = HERO_ORDER.slice().sort(
+          (a, b) =>
+            party[a].vigor / heroStats(a, party[a].level, s.flags).vigorMax -
+            party[b].vigor / heroStats(b, party[b].level, s.flags).vigorMax,
+        )[0];
         const max = heroStats(id, party[id].level, s.flags).vigorMax;
-        const heal = Math.round(max * 0.35);
-        party[id] = { ...party[id], vigor: Math.min(max, party[id].vigor + heal) };
+        const actual = Math.min(max, party[id].vigor + Math.round(max * 0.35)) - party[id].vigor;
+        if (actual <= 0) return note("Everyone is already at full vigor.");
+        party[id] = { ...party[id], vigor: party[id].vigor + actual };
         set({ party, items: { ...s.items, potion: s.items.potion - 1 } });
         playSfx("Healing Potion Drink", "heal");
-        note(`${id === "warden" ? "Warden" : id === "pusher" ? "Pusher S" : "Trippy"} drinks. +${heal}.`);
+        note(`${nameOf(id)} drinks. +${actual}.`);
+        return;
       }
+      note("Not now.");
     },
 
     useAntidote: () => {
@@ -2158,9 +2264,18 @@ useGame.subscribe((s, prev) => {
   if (s.toast && s.toast !== prev.toast) {
     window.clearTimeout(toastTimer);
     const text = s.toast;
-    toastTimer = window.setTimeout(() => {
-      if (useGame.getState().toast === text) useGame.setState({ toast: null });
-    }, 2600);
+    const expire = () => {
+      const st = useGame.getState();
+      if (st.toast !== text) return;
+      // The pause menu shows the toast (potion result); don't expire it
+      // unseen under the menu.
+      if (st.phase === "pause") {
+        toastTimer = window.setTimeout(expire, 2600);
+        return;
+      }
+      useGame.setState({ toast: null });
+    };
+    toastTimer = window.setTimeout(expire, 2600);
   }
   const battle = (p: string) => p === "choose" || p === "enemy" || p === "qte";
   if (s.phase !== prev.phase && s.floats.length && (!battle(s.phase) || !battle(prev.phase)) && s.phase !== "pause") {

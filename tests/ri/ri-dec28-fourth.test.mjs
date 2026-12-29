@@ -39,7 +39,12 @@ function reset() {
   assert.equal(useGame.getState().assetsReady, true);
 }
 
+const realRandom = Math.random;
 function stageCombo() {
+  // Deterministic strike rolls: hit chance is capped at 97%, so the early
+  // cuts could ALL miss (~1 run in 4) and the QTE test below cascaded.
+  // 0.5 always hits (hitP >= 0.6), never crits, fixed damage factor.
+  Math.random = () => 0.5;
   reset();
   useGame.getState().start("trial");
   mock.timers.tick(2000);
@@ -94,7 +99,11 @@ test("pause mid-Pusher-combo resumes the remaining cuts, not the turn end", () =
 });
 
 test("QTE window: pause/resume and remounts spend only the remainder", () => {
-  // Continues from the chain prompt the combo test opened.
+  // Self-staged (not continued from the combo test) so a staging failure
+  // there cannot cascade into this one.
+  stageCombo();
+  sim.clock += 60;
+  tickSimTimers();
   const s = useGame.getState();
   assert.equal(s.phase, "qte");
   sim.frames += 30; // painted-frames gate satisfied
@@ -119,6 +128,7 @@ test("QTE window: pause/resume and remounts spend only the remainder", () => {
   assert.notEqual(useGame.getState().phase, "qte", "window expires on the remainder, not a fresh 1400ms");
   assert.ok(useGame.getState().log.some((l) => l.includes("chain breaks")));
   mock.timers.tick(3000);
+  Math.random = realRandom;
 });
 
 test("scene Driver freezes the sim clock while paused", () => {
@@ -181,7 +191,9 @@ test("service worker: per-build shell, network-first manifest, range audio", asy
       try {
         const p = new URL(key).pathname;
         for (const map of stores.values()) if (map.has(p)) return map.get(p);
-      } catch {}
+      } catch {
+        // not a URL key; no pathname fallback
+      }
       return undefined;
     },
   };
