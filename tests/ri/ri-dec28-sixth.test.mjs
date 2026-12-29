@@ -117,9 +117,9 @@ test("watchDelta: sub-1fps visible frames charge, hidden/paused charge nothing",
 test("ui/scene/store: Esc closes Start confirm, LOOK clears title, low-fps timers wired", () => {
   const ui = readFileSync(G("ui.tsx"), "utf8");
   assert.match(ui, /if \(!confirmDose\) return;/);
-  assert.match(ui, /e\.code === "Escape"[\s\S]{0,200}setConfirmDose\(null\)/, "Esc closes the Start confirm");
+  assert.match(ui, /e\.code === "Escape"[\s\S]{0,200}closeConfirm\(\)/, "Esc closes the Start confirm"); // round 9 refocus
   assert.match(ui, /addEventListener\("keydown", onKey, true\)/, "capture phase beats the global Esc handler");
-  assert.match(ui, /max-w-\[calc\(100vw-10rem\)\][^"]*md:max-w-xl/, "mobile title reserves LOOK stick width");
+  assert.match(ui, /max-w-full font-display text-\[clamp\(2\.25rem,11vw,3rem\)\][^"]*md:max-w-xl/, "mobile title fluid, no overflow"); // eighth
   assert.match(ui, /origin-top-right scale-75 md:scale-100/, "LOOK stick shrinks on mobile title");
   const scene = readFileSync(G("scene.tsx"), "utf8");
   assert.match(scene, /watchDelta\(delta, \{ hidden: document\.hidden, wasPaused: wasPaused\.current \}\)/);

@@ -155,6 +155,9 @@ export function parseSaveDetailed(raw: string | null): ParsedSave {
         xp: clamp(`${id} experience`, h.xp, 0, XP_MAX, true),
         vigor: clamp(`${id} vigor`, h.vigor, 0, stats.vigorMax),
         div: clamp(`${id} divination`, h.div, 0, stats.divMax),
+        // Optional (older saves have none): poison carried out of battle,
+        // omitted at zero so old saves round-trip field-for-field.
+        ...(finite(h.poison) && h.poison > 0 ? { poison: clamp(`${id} poison`, h.poison, 0, 99, true) } : {}),
       };
     }
     let dose: Dose = "trial";

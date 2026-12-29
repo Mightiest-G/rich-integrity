@@ -1,7 +1,7 @@
 import { FlaskConical, Pause, RotateCcw } from "lucide-react";
 import { REGROUP_HOLD_MS, RING, RING_KEYS, RING_LABELS, activateRing, type RingId } from "./controls.ts";
 import type { Save, SaveWhere } from "./saves.ts";
-import React, { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ENCOUNTERS, HEROES, HERO_ORDER, JOKES, REGION_META, SPOTS, objective, skillsFor } from "./data.ts";
 import { joy, look } from "./input.ts";
 import { anchors, recenterOrbit, sim } from "./sim.ts";
@@ -194,6 +194,13 @@ function Title() {
     if (hasSave) setConfirmDose(dose);
     else start(dose);
   };
+  // Cancel/Esc/outside-click: hand focus back to the Start button that
+  // opened the confirm instead of dropping it to <body> (round 9).
+  const closeConfirm = useCallback(() => {
+    const dose = confirmDose;
+    setConfirmDose(null);
+    if (dose) requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-start-dose="${dose}"]`)?.focus());
+  }, [confirmDose]);
   // Esc closes the Start confirm like Cancel (the global Esc handler only
   // toggles pause, which is a no-op on the title, so the modal stuck open).
   useEffect(() => {
@@ -202,7 +209,7 @@ function Title() {
       if (e.code === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        setConfirmDose(null);
+        closeConfirm();
       }
       if (e.code === "Tab") {
         // Nested trap: while the confirm is open Tab cycles its two
@@ -217,7 +224,7 @@ function Title() {
     };
     const onDown = (e: PointerEvent) => {
       const panel = document.querySelector<HTMLElement>("[data-start-confirm]");
-      if (panel && !panel.contains(e.target as Node)) setConfirmDose(null);
+      if (panel && !panel.contains(e.target as Node)) closeConfirm();
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onDown, true);
@@ -225,7 +232,7 @@ function Title() {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pointerdown", onDown, true);
     };
-  }, [confirmDose]);
+  }, [confirmDose, closeConfirm]);
   useEffect(() => {
     const update = () => setOffline(!navigator.onLine);
     window.addEventListener("online", update);
@@ -252,21 +259,22 @@ function Title() {
         W forward, A turns left, D turns right, S back. The watch runs during travel and battle. It pauses for talk and the menu.
       </p>
       <div className="pointer-events-auto mt-6 flex flex-wrap gap-3">
-        <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => requestStart("trial")}>
+        <button type="button" data-start-dose="trial" disabled={!assetsReady || !!confirmDose} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => requestStart("trial")}>
           Start
         </button>
-        <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => requestStart("full")}>
+        <button type="button" data-start-dose="full" disabled={!assetsReady || !!confirmDose} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => requestStart("full")}>
           Full three hundred
         </button>
         {hasSave && (
-          <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
+          <button type="button" disabled={!assetsReady || !!confirmDose} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
             Continue
           </button>
         )}
         <button
           type="button"
           aria-pressed={qteExtended}
-          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring"
+          disabled={!!confirmDose}
+          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleQteExtended}
         >
           {qteExtended ? "Longer reaction time on" : "Longer reaction time"}
@@ -274,7 +282,8 @@ function Title() {
         <button
           type="button"
           aria-pressed={musicMuted}
-          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring"
+          disabled={!!confirmDose}
+          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleMusicMute}
         >
           {musicMuted ? "Music off" : "Music on"}
@@ -282,7 +291,8 @@ function Title() {
         <button
           type="button"
           aria-pressed={sfxMuted}
-          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring"
+          disabled={!!confirmDose}
+          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleSfxMute}
         >
           {sfxMuted ? "Sound effects off" : "Sound effects on"}
@@ -303,7 +313,7 @@ function Title() {
             Manual slots stay.
           </p>
           <div className="mt-3 flex gap-2">
-            <button type="button" autoFocus data-start-cancel className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={() => setConfirmDose(null)}>
+            <button type="button" autoFocus data-start-cancel className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={closeConfirm}>
               Cancel
             </button>
             <button
@@ -376,6 +386,8 @@ function Hud() {
   const defeated = useGame((s) => s.defeated);
   const pause = useGame((s) => s.togglePause);
   const phase = useGame((s) => s.phase);
+  const antidote = useGame((s) => s.useAntidote);
+  const antidotes = useGame((s) => s.items.antidote);
   const [hint, setHint] = useState<string | null>(null);
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -418,9 +430,16 @@ function Hud() {
         {/* backing: white text was unreadable over the yellow fields */}
         <p data-objective className="rounded-2xl bg-ink/75 px-3 py-1.5 font-sans text-sm leading-snug text-paper">{objective(region, flags, defeated)}</p>
         {phase === "explore" && (
-          <button type="button" className="pointer-events-auto mt-3 inline-flex min-h-11 items-center gap-2 rounded-full bg-ink/80 px-3 text-paper leak-ring" onClick={pause}>
-            <Pause className="size-4" /> Menu
-          </button>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" data-menu className="pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-full bg-ink/80 px-3 text-paper leak-ring" onClick={pause}>
+              <Pause className="size-4" /> Menu
+            </button>
+            {/* Round 9: antidote usable in explore, not only battle/pause.
+                Poison now carries out of battle on the party. */}
+            <button type="button" data-antidote-explore className="pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-ink/80 px-3 font-sans text-sm text-paper leak-ring" onClick={antidote}>
+              Antidote {antidotes}
+            </button>
+          </div>
         )}
       </div>
       <PartyDock />
@@ -458,7 +477,7 @@ function PartyDock() {
           <div key={id} className="w-36 rounded-2xl bg-ink/90 px-2 py-1 md:w-52 md:py-1.5">
             <div className="flex items-baseline justify-between">
               <span className="font-sans text-xs text-paper">{HEROES[id].short}</span>
-              <span className="font-sans text-xs text-muted">Lv {live?.level ?? base.level}</span>
+              <span className="font-sans text-xs text-muted">Lv {live?.level ?? base.level}{(live ? live.poison : (base.poison ?? 0)) > 0 ? " · Poisoned" : ""}</span>
             </div>
             <div className="mt-1 flex items-center gap-1" title={`Vigor (HP) ${Math.round(vigor)}/${vmax}`}>
               <span className="w-6 font-sans text-[9px] leading-none text-vigor">HP</span>
@@ -636,7 +655,9 @@ function Talk() {
       onClick={next}
     >
       <span className="block font-sans text-xs tracking-widest text-muted uppercase">{line.speaker}</span>
-      <span aria-live="polite" className="mt-1 block font-display text-xl leading-snug text-paper">{line.text}</span>
+      {/* No live region here: the button label already announces speaker +
+          line on focus; a live region inside it said every line twice. */}
+      <span className="mt-1 block font-display text-xl leading-snug text-paper">{line.text}</span>
       <span className="mt-2 block font-sans text-xs text-muted">Continue · Space / Enter / E / click</span>
     </button>
   );
@@ -954,9 +975,12 @@ function PauseMenu() {
   const qteExtended = useGame((s) => s.qteExtended);
   const toggleQteExtended = useGame((s) => s.toggleQteExtended);
   const antidote = useGame((s) => s.useAntidote);
+  const saveOpen = useGame((s) => s.saveMenu !== null);
   const modalRef = useModal<HTMLDivElement>();
   return (
-    <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/80 p-4" onClick={(e) => { if (e.target === e.currentTarget) resume(); }}>
+    // Save/Load opens over Halted: Halted goes inert so pointer, Tab and
+    // screen readers only see the top dialog (round 9).
+    <div inert={saveOpen} aria-hidden={saveOpen || undefined} className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/80 p-4" onClick={(e) => { if (e.target === e.currentTarget) resume(); }}>
       <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Halted menu" tabIndex={-1} className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-ink p-5 leak-ring">
         <h2 className="font-display text-3xl text-paper">Halted</h2>
         <p className="mt-1 font-sans text-sm text-muted">The watch is still.</p>
@@ -1049,11 +1073,23 @@ function SaveLoad() {
   const notices = useGame((s) => s.saveNotices);
   const canSave = from === "halted";
   const modalRef = useModal<HTMLDivElement>();
+  // Confirm closes (Cancel, Esc/B, outside click, or Overwrite): its
+  // focused button unmounts, so focus fell to <body> and the Tab trap
+  // (a keydown listener on the panel) never saw another Tab. Hand focus
+  // back to the Save button that opened it (round 9).
+  const wasConfirm = useRef(false);
+  useEffect(() => {
+    if (confirm !== null) { wasConfirm.current = true; return; }
+    if (!wasConfirm.current) return;
+    wasConfirm.current = false;
+    const target = modalRef.current?.querySelector<HTMLElement>("[data-save-slot]") ?? modalRef.current?.querySelector<HTMLElement>("[data-back]");
+    target?.focus();
+  }, [confirm, modalRef]);
   const loadIt = (w: SaveWhere) => load(w);
   const btn = "pointer-events-auto min-h-11 rounded-full px-4 font-sans text-sm disabled:opacity-40";
   return (
     <div data-save-load={from} className="pointer-events-auto absolute inset-0 z-40 flex overflow-y-auto bg-ink/85 p-4" onClick={(e) => { if (e.target !== e.currentTarget) return; if (confirm !== null) cancel(); else back(); }}>
-      <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Save and load" tabIndex={-1} className="m-auto w-full max-w-3xl rounded-3xl bg-ink p-5 leak-ring">
+      <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Save and load" tabIndex={-1} className="m-auto w-full max-w-3xl rounded-3xl bg-ink p-5 leak-ring" onPointerDown={(e) => { if (confirm === null) return; if (!(e.target as HTMLElement).closest("[data-overwrite-confirm]")) cancel(); }}>
         <h2 className="text-center font-display text-3xl text-paper">Save / Load</h2>
         {canSave && <p className="mt-1 text-center font-sans text-sm text-muted">Current run · {REGION_META[region].name} · {formatTime(remaining)} left</p>}
         <p className="text-center font-sans text-xs text-muted">Back / B / Start / Esc · {canSave ? "returns to Halted" : "returns to Title"}</p>
@@ -1064,7 +1100,7 @@ function SaveLoad() {
             ))}
           </div>
         )}
-        <div data-autosave-row className="mt-4 flex items-center gap-3 rounded-2xl px-4 py-3 leak-ring">
+        <div data-autosave-row inert={confirm !== null} className="mt-4 flex items-center gap-3 rounded-2xl px-4 py-3 leak-ring">
           <div className="min-w-0 flex-1">
             <p className="font-sans text-sm text-paper">Autosave · not a manual slot</p>
             <SlotBody sv={saves.auto} />
@@ -1072,7 +1108,7 @@ function SaveLoad() {
           </div>
           <button type="button" data-load-auto className={`${btn} bg-paper text-ink`} disabled={!saves.auto || !assetsReady} onClick={() => loadIt("auto")}>Load</button>
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div inert={confirm !== null} className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
           {saves.slots.map((sv, i) => (
             <button
               key={i}
@@ -1087,7 +1123,7 @@ function SaveLoad() {
             </button>
           ))}
         </div>
-        <div className="mt-4 flex flex-wrap justify-center gap-2">
+        <div inert={confirm !== null} className="mt-4 flex flex-wrap justify-center gap-2">
           <button type="button" data-load-slot className={`${btn} text-paper leak-ring`} disabled={!saves.slots[sel] || !assetsReady} onClick={() => loadIt(sel as SaveWhere)}>Load slot {sel + 1}</button>
           {canSave && (
             <button type="button" data-save-slot className={`${btn} bg-paper text-ink`} onClick={() => requestSave(sel)}>Save to slot {sel + 1}</button>
@@ -1188,6 +1224,8 @@ function Victory() {
   const v = useGame((s) => s.victory);
   const close = useGame((s) => s.dismissVictory);
   const btnRef = useRef<HTMLButtonElement | null>(null);
+  // Pointer-hover holds the card; focus must NOT: the card focuses
+  // itself on open, so an onFocus hold kept it up forever (round 9).
   const [held, setHeld] = useState(false);
   useEffect(() => {
     if (!v) return;
@@ -1195,9 +1233,13 @@ function Victory() {
     const btn = btnRef.current;
     btn?.focus();
     return () => {
-      // Auto-dismiss used to drop focus to <body>; hand it back.
+      // Auto-dismiss used to drop focus to <body>; hand it back. The
+      // pre-victory control is usually a battle button that unmounted
+      // with the fight, so fall back to the explore Menu button.
       const cur = document.activeElement;
-      if (prev && prev !== document.body && document.contains(prev) && (cur === document.body || cur === btn)) prev.focus();
+      if (cur !== document.body && cur !== btn) return;
+      if (prev && prev !== document.body && document.contains(prev)) prev.focus();
+      else document.querySelector<HTMLElement>("[data-menu]")?.focus();
     };
   }, [v]);
   useEffect(() => {
@@ -1207,7 +1249,7 @@ function Victory() {
   }, [v, close, held]);
   if (!v) return null;
   return (
-    <button ref={btnRef} type="button" data-victory aria-label={`Victory. ${v.foes}. Plus ${v.xp} XP each. ${v.levels.join(". ")} ${v.items.length ? `Found: ${v.items.join(", ")}.` : "No items."} Dismiss victory summary.`} className="pointer-events-auto absolute top-1/4 left-1/2 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
+    <button ref={btnRef} type="button" data-victory aria-label={`Victory. ${v.foes}. Plus ${v.xp} XP each. ${v.levels.join(". ")} ${v.items.length ? `Found: ${v.items.join(", ")}.` : "No items."} Dismiss victory summary.`} className="pointer-events-auto absolute top-1/4 left-1/2 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
       <span className="block font-sans text-xs tracking-widest text-muted uppercase">Victory</span>
       <span className="block mt-1 font-display text-lg leading-snug text-paper">{v.foes}</span>
       <span className="block mt-2 font-sans text-sm text-paper">+{v.xp} XP each</span>

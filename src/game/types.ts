@@ -80,6 +80,9 @@ export type HeroState = {
   xp: number;
   vigor: number;
   div: number;
+  /** Poison turns carried out of battle (round 9): antidote in explore
+   *  clears it, and it ticks again in the next fight if left alone. */
+  poison?: number;
 };
 
 export type Items = { potion: number; antidote: number };

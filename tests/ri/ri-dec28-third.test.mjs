@@ -128,7 +128,7 @@ test("keyboard: native activation keys are left to focused controls", () => {
   const ui = code("ui.tsx");
   assert.match(ui, /<button[^>]*data-talk/);
   assert.ok((ui.match(/aria-live="assertive"/g) ?? []).length >= 2, "QTE prompts still announced");
-  assert.match(ui, /aria-live="polite"/, "dialogue line announced");
+  assert.match(ui, /aria-label=\{`Continue dialogue\./, "dialogue line announced once via label"); // round 9
 
   // Battle ring segments are focusable and keyboard-operable, Regroup as a hold.
   assert.match(ui, /data-native-activate/);

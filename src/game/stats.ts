@@ -81,6 +81,7 @@ export function heroFighter(
   vigor: number,
   div: number,
   flags: Flags,
+  poison = 0,
 ): Fighter {
   const s = heroStats(id, level, flags);
   const name = HEROES[id].name;
@@ -103,7 +104,7 @@ export function heroFighter(
     cover: false,
     fortify: id === "trippy" && level >= 50,
     reflect: false,
-    poison: 0,
+    poison: Math.max(0, Math.floor(poison) || 0),
     stun: 0,
     confuse: 0,
     burn: 0,

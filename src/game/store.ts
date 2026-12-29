@@ -495,7 +495,10 @@ export const useGame = create<GameStore>((set, get) => {
     for (const id of HERO_ORDER) {
       const f = fs.find((x) => x.id === id);
       if (!f) continue;
-      party[id] = { ...party[id], vigor: Math.max(0, f.vigor), div: Math.max(0, f.div) };
+      const hero = { ...party[id], vigor: Math.max(0, f.vigor), div: Math.max(0, f.div) };
+      // Omit poison at zero so saves stay field-for-field with old ones.
+      if (f.poison > 0) hero.poison = f.poison; else delete hero.poison;
+      party[id] = hero;
     }
     return party;
   }
@@ -1976,19 +1979,28 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       }
       if (s.phase === "pause" || s.phase === "explore") {
         // Feedback in every phase (was a silent no-op outside choose):
-        // clear the most-poisoned live fighter, or say there is none.
-        // Dead fighters keep their poison counter but cannot chew: the
+        // clear the most-poisoned living hero, or say there is none.
+        // Dead heroes keep their poison counter but cannot chew: the
         // most-poisoned pick used to waste the antidote on a corpse while
         // a living poisoned hero kept ticking. Vigor is the liveness test.
-        const live = s.fighters.filter((f) => f.side === "party" && f.vigor > 0 && f.poison > 0);
+        // Round 9: poison is carried on the party out of battle, so in
+        // explore (fighters cleared) the party copy is the source — the
+        // old fighters-only read always said "No poison" out here.
+        const nameOf = (id: HeroId) => (id === "warden" ? "Warden" : id === "pusher" ? "Pusher S" : "Trippy");
+        const inBattle = s.fighters.some((f) => f.side === "party");
+        const candidates = inBattle
+          ? s.fighters.filter((f) => f.side === "party").map((f) => ({ id: f.id as HeroId, vigor: f.vigor, poison: f.poison }))
+          : HERO_ORDER.map((id) => ({ id, vigor: s.party[id].vigor, poison: s.party[id].poison ?? 0 }));
+        const live = candidates.filter((c) => c.vigor > 0 && c.poison > 0);
         if (!live.length) return note("No poison to clear.");
         const target = live.slice().sort((a, b) => b.poison - a.poison)[0];
         set({
           fighters: s.fighters.map((f) => (f.id === target.id ? { ...f, poison: 0 } : f)),
+          party: { ...s.party, [target.id]: (({ poison: _cleared, ...rest }) => rest)(s.party[target.id]) },
           items: { ...s.items, antidote: s.items.antidote - 1 },
         });
         playSfx("Healing Potion Drink", "heal");
-        note(`${target.name} chews an antidote. Poison cleared.`);
+        note(`${nameOf(target.id)} chews an antidote. Poison cleared.`);
         return;
       }
       note("Not now.");
@@ -2281,7 +2293,7 @@ function startEncounter(id: string) {
   const enc = ENCOUNTERS[s.region].find((e) => e.id === id);
   if (!enc) return;
   acted.clear();
-  const heroes = HERO_ORDER.map((hid) => heroFighter(hid, s.party[hid].level, s.party[hid].vigor, s.party[hid].div, s.flags)).filter((f) => f.vigor > 0);
+  const heroes = HERO_ORDER.map((hid) => heroFighter(hid, s.party[hid].level, s.party[hid].vigor, s.party[hid].div, s.flags, s.party[hid].poison ?? 0)).filter((f) => f.vigor > 0);
   if (!heroes.length) {
     useGame.setState({ phase: "gameover", failReason: "wipe", joke: JOKES[s.region] });
     return;
