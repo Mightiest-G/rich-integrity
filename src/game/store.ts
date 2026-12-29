@@ -1976,7 +1976,13 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
             items: { ...s.items, potion: s.items.potion - 1 },
           });
           playSfx("Healing Potion Drink", "heal");
-          note(`${nameOf(target.id as HeroId)} drinks. +${actual}.`);
+          // A downed hero cannot drink: say the potion got them back up
+          // (pre-downed before the fight, or dropped during it).
+          note(
+            target.vigor <= 0
+              ? `${nameOf(target.id as HeroId)} is back up. +${actual} vigor.`
+              : `${nameOf(target.id as HeroId)} drinks. +${actual}.`,
+          );
           return;
         }
         const party = { ...s.party };
@@ -1991,10 +1997,11 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         const max = heroStats(id, party[id].level, s.flags).vigorMax;
         const actual = Math.min(max, party[id].vigor + Math.round(max * 0.35)) - party[id].vigor;
         if (actual <= 0) return note("Everyone is already at full vigor.");
+        const wasDown = party[id].vigor <= 0;
         party[id] = { ...party[id], vigor: party[id].vigor + actual };
         set({ party, items: { ...s.items, potion: s.items.potion - 1 } });
         playSfx("Healing Potion Drink", "heal");
-        note(`${nameOf(id)} drinks. +${actual}.`);
+        note(wasDown ? `${nameOf(id)} is back up. +${actual} vigor.` : `${nameOf(id)} drinks. +${actual}.`);
         return;
       }
       note("Not now.");
@@ -2240,10 +2247,14 @@ export function crackStage(remaining: number, duration: number) {
 }
 
 export function formatTime(ms: number) {
-  const s = Math.ceil(ms / 1000);
-  const m = Math.floor(s / 60);
+  // The full dose is five hours: 300:00 read as a broken clock. Hours
+  // get H:MM:SS; junk/negative input clamps to 0:00 instead of NaN:NaN.
+  const s = Math.ceil(Math.max(0, Number.isFinite(ms) ? ms : 0) / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
   const r = s % 60;
-  return `${m}:${r.toString().padStart(2, "0")}`;
+  const ss = r.toString().padStart(2, "0");
+  return h > 0 ? `${h}:${m.toString().padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
 export function tryEncounter(): boolean {

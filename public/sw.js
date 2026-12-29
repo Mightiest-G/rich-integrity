@@ -142,78 +142,103 @@ function cachePut(cacheName, request, response) {
     });
 }
 
+/* Fail-closed precache (eleventh playtest): install used to be
+   allSettled-and-hope — a flaky install still activated, pruned the
+   previous good shell, and the offline copy claimed a saved shell
+   that could not boot. Now the critical shell (document, hashed
+   bundles, their chunks) must precache completely or install FAILS:
+   the partial cache is deleted, skipWaiting never runs, and the old
+   worker keeps serving until a later visit retries. Only icons,
+   manifest and favicon may miss. */
+function precacheShell(cache) {
+  var optional = PRECACHE.filter(function (url) {
+    return url !== "/";
+  });
+  return Promise.allSettled(
+    optional.map(function (url) {
+      return cache.add(url);
+    }),
+  )
+    .then(function () {
+      return fetch("/", { credentials: "same-origin", cache: "reload" });
+    })
+    .then(function (res) {
+      if (!res.ok) throw new Error("precache /: " + res.status);
+      var copy = res.clone();
+      return res.text().then(function (html) {
+        var urls = [];
+        var re = /(?:src|href)="(\/assets\/[^"]+)"/g;
+        var m;
+        while ((m = re.exec(html)) !== null) {
+          if (urls.indexOf(m[1]) === -1) urls.push(m[1]);
+        }
+        if (!urls.some(function (u) { return u.endsWith(".js"); }))
+          throw new Error("precache: no hashed bundle in document");
+        return cache.put("/", copy).then(function () {
+          return Promise.all(
+            urls.map(function (url) {
+              return cache.add(url);
+            }),
+          ).then(function () {
+            // Route chunks are referenced from inside the entry bundle,
+            // not the HTML; follow one level, fail-closed like the rest.
+            var chunks = [];
+            return Promise.all(
+              urls
+                .filter(function (url) {
+                  return url.endsWith(".js");
+                })
+                .map(function (url) {
+                  return fetch(url, { cache: "reload" }).then(function (r) {
+                    if (!r.ok) throw new Error("precache chunk scan " + url + ": " + r.status);
+                    return r.text();
+                  }).then(function (js) {
+                    var cre = /assets\/[\w.-]+\.(?:js|css|wasm)/g;
+                    var cm;
+                    while ((cm = cre.exec(js)) !== null) {
+                      var chunk = "/" + cm[0];
+                      if (urls.indexOf(chunk) === -1 && chunks.indexOf(chunk) === -1) chunks.push(chunk);
+                    }
+                  });
+                }),
+            ).then(function () {
+              return Promise.all(
+                chunks.map(function (url) {
+                  return cache.add(url);
+                }),
+              ).then(function () {
+                // Verify, don't assume: every critical entry must be
+                // readable back before this shell may claim offline.
+                var critical = ["/"].concat(urls, chunks);
+                return Promise.all(
+                  critical.map(function (url) {
+                    return cache.match(url).then(function (hit) {
+                      if (!hit) throw new Error("precache missing " + url);
+                    });
+                  }),
+                );
+              });
+            });
+          });
+        });
+      });
+    });
+}
+
 self.addEventListener("install", function (event) {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then(function (cache) {
-        // Individual adds, not addAll: one missing icon must not sink the
-        // whole shell install.
-        return Promise.allSettled(
-          PRECACHE.map(function (url) {
-            return cache.add(url);
-          }),
-        ).then(function () {
-          // The document references hashed bundles; precache those too, or
-          // the offline shell is HTML with nothing to run.
-          return fetch("/", { credentials: "same-origin" })
-            .then(function (res) {
-              if (!res.ok) return undefined;
-              var copy = res.clone();
-              return res.text().then(function (html) {
-                var urls = [];
-                var re = /(?:src|href)="(\/assets\/[^"]+)"/g;
-                var m;
-                while ((m = re.exec(html)) !== null) urls.push(m[1]);
-                return cache.put("/", copy).then(function () {
-                  return Promise.allSettled(
-                    urls.map(function (url) {
-                      return cache.add(url);
-                    }),
-                  ).then(function () {
-                    // Route chunks are referenced from inside the entry
-                    // bundle, not the HTML; follow one level so the
-                    // offline shell can actually boot.
-                    var chunks = [];
-                    return Promise.allSettled(
-                      urls
-                        .filter(function (url) {
-                          return url.endsWith(".js");
-                        })
-                        .map(function (url) {
-                          return fetch(url)
-                            .then(function (r) {
-                              return r.text();
-                            })
-                            .then(function (js) {
-                              var cre = /assets\/[\w.-]+\.(?:js|css|wasm)/g;
-                              var cm;
-                              while ((cm = cre.exec(js)) !== null) {
-                                var chunk = "/" + cm[0];
-                                if (urls.indexOf(chunk) === -1 && chunks.indexOf(chunk) === -1) {
-                                  chunks.push(chunk);
-                                }
-                              }
-                            });
-                        }),
-                    ).then(function () {
-                      return Promise.allSettled(
-                        chunks.map(function (url) {
-                          return cache.add(url);
-                        }),
-                      );
-                    });
-                  });
-                });
-              });
-            })
-            .catch(function () {
-              return undefined;
-            });
-        });
-      })
+      .then(precacheShell)
       .then(function () {
         return self.skipWaiting();
+      })
+      .catch(function (err) {
+        // No partial shell claim: drop the incomplete cache and fail
+        // the install so the previous worker/shell stays in charge.
+        return caches.delete(SHELL_CACHE).then(function () {
+          throw err;
+        });
       }),
   );
 });

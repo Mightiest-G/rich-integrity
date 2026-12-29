@@ -333,7 +333,7 @@ function Title() {
       )}
       {offline && (
         <p role="status" className="mt-3 font-sans text-sm text-paper/90">
-          Offline. The saved game shell is running; models and sounds already fetched still work.
+          You're offline. Anything already downloaded may still work; reconnect to load the rest.
         </p>
       )}
       {!assetsReady && (
@@ -347,7 +347,7 @@ function Title() {
       <SoundHint />
       <p className="mt-2 max-w-md font-sans text-xs text-muted">Drag anywhere, or hold Look, to orbit the party all the way around.</p>
       </div>
-      <LookStick recenter className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right scale-75 md:scale-100" />
+      <LookStick recenter recenterClassName="scale-[1.333] md:scale-100" className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right scale-75 md:scale-100" />
     </div>
   );
 }
@@ -369,7 +369,7 @@ function Clock() {
         </svg>
         <i className="drip" />
       </div>
-      <p className="font-display text-xl text-paper [text-shadow:0_1px_3px_rgba(0,0,0,0.75)]">{formatTime(remaining)}</p>
+      <p role="timer" aria-label={`Watch time left ${formatTime(remaining)}`} className="font-display text-xl text-paper [text-shadow:0_1px_3px_rgba(0,0,0,0.75)]">{formatTime(remaining)}</p>
       <p
         data-region-label
         className="rounded-full bg-ink/80 px-2.5 py-0.5 font-sans text-xs tracking-widest text-paper/90 uppercase"
@@ -523,7 +523,7 @@ function ExploreControls({ hint }: { hint: string | null }) {
           data-move-stick
           className="pointer-events-auto stick grid place-items-center"
           onPointerDown={(e) => {
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* inactive pointer: drag still tracked by move/up */ }
             setNub(moveStick(e));
           }}
           onPointerMove={(e) => {
@@ -531,6 +531,7 @@ function ExploreControls({ hint }: { hint: string | null }) {
           }}
           onPointerUp={releaseStick}
           onPointerCancel={releaseStick}
+          onLostPointerCapture={releaseStick}
         >
           <span className="nub" style={{ transform: `translate(${nub.x * 28}px, ${-nub.y * 28}px)` }} />
         </div>
@@ -567,7 +568,7 @@ function moveStick(e: ReactPointerEvent<HTMLDivElement>) {
   return { x: joy.x, y: joy.y };
 }
 
-function LookStick({ className, recenter = false }: { className: string; recenter?: boolean }) {
+function LookStick({ className, recenter = false, recenterClassName = "" }: { className: string; recenter?: boolean; recenterClassName?: string }) {
   const [p, setP] = useState({ x: 0, y: 0 });
   useEffect(() => {
     return () => {
@@ -597,7 +598,7 @@ function LookStick({ className, recenter = false }: { className: string; recente
         className="pointer-events-auto stick grid place-items-center"
         onPointerDown={(e) => {
           e.stopPropagation();
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* inactive pointer */ }
           set(e);
         }}
         onPointerMove={(e) => {
@@ -605,6 +606,7 @@ function LookStick({ className, recenter = false }: { className: string; recente
         }}
         onPointerUp={release}
         onPointerCancel={release}
+        onLostPointerCapture={release}
       >
         <span className="nub" style={{ transform: `translate(${p.x * 28}px, ${-p.y * 28}px)` }} />
       </div>
@@ -613,10 +615,10 @@ function LookStick({ className, recenter = false }: { className: string; recente
         <button
           type="button"
           aria-label="Recenter camera"
-          className="pointer-events-auto grid size-9 place-items-center rounded-full bg-ink/80 text-paper leak-ring"
+          className={`pointer-events-auto grid size-11 shrink-0 place-items-center rounded-full bg-ink/80 text-paper leak-ring ${recenterClassName}`}
           onClick={recenterOrbit}
         >
-          <RotateCcw className="size-3.5" />
+          <RotateCcw className="size-4" />
         </button>
       )}
     </div>
