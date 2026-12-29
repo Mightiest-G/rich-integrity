@@ -1968,13 +1968,34 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           actor.poison = 0;
           set({ items: { ...get().items, antidote: get().items.antidote - 1 } });
           playSfx("Healing Potion Drink", "heal");
-          pushLog(`${actor.name} chews an antidote.`);
+          pushLog(`${actor.name} chews an antidote. Poison cleared.`);
+          float("poison cleared", "heal", actor.id);
           void fs;
         });
+        return;
       }
+      if (s.phase === "pause" || s.phase === "explore") {
+        // Feedback in every phase (was a silent no-op outside choose):
+        // clear the most-poisoned live fighter, or say there is none.
+        const live = s.fighters.filter((f) => f.side === "party" && f.poison > 0);
+        if (!live.length) return note("No poison to clear.");
+        const target = live.slice().sort((a, b) => b.poison - a.poison)[0];
+        set({
+          fighters: s.fighters.map((f) => (f.id === target.id ? { ...f, poison: 0 } : f)),
+          items: { ...s.items, antidote: s.items.antidote - 1 },
+        });
+        playSfx("Healing Potion Drink", "heal");
+        note(`${target.name} chews an antidote. Poison cleared.`);
+        return;
+      }
+      note("Not now.");
     },
 
-    pickTarget: (id) => set({ targetId: id }),
+    pickTarget: (id) => {
+      const f = get().fighters.find((x) => x.id === id);
+      if (!f || f.vigor <= 0) return note("That foe is already down.");
+      set({ targetId: id });
+    },
 
     answerQte: (digit) => {
       const s = get();

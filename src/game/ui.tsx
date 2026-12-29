@@ -1,7 +1,7 @@
 import { FlaskConical, Pause, RotateCcw } from "lucide-react";
 import { REGROUP_HOLD_MS, RING, RING_KEYS, RING_LABELS, activateRing, type RingId } from "./controls.ts";
 import type { Save, SaveWhere } from "./saves.ts";
-import React, { useEffect, useLayoutEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ENCOUNTERS, HEROES, HERO_ORDER, JOKES, REGION_META, SPOTS, objective, skillsFor } from "./data.ts";
 import { joy, look } from "./input.ts";
 import { anchors, recenterOrbit, sim } from "./sim.ts";
@@ -34,6 +34,41 @@ export function Overlay() {
       <SaveLoadGate />
     </div>
   );
+}
+
+
+/** Modal overlay behaviour (round 7): move focus into the dialog on open,
+ * trap Tab inside it, restore focus on close. Pair with role="dialog" /
+ * aria-modal on the panel; the rest of the overlay is pointer-blocked by
+ * the backdrop, and keyboard focus can no longer wander behind it. */
+function useModal<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const focusables = () =>
+      [...el.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
+        (n) => n.offsetParent !== null,
+      );
+    const first = el.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0];
+    (first ?? el).focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== "Tab") return;
+      const list = focusables();
+      if (!list.length) return;
+      const i = list.indexOf(document.activeElement as HTMLElement);
+      const next = e.shiftKey ? (i <= 0 ? list[list.length - 1] : list[i - 1]) : i === list.length - 1 || i < 0 ? list[0] : list[i + 1];
+      e.preventDefault();
+      next.focus();
+    };
+    el.addEventListener("keydown", onKey);
+    return () => {
+      el.removeEventListener("keydown", onKey);
+      if (prev && document.contains(prev)) prev.focus();
+    };
+  }, []);
+  return ref;
 }
 
 /** Decoder/GLB failures land here (scene sets assetsError) instead of a
@@ -175,7 +210,7 @@ function Title() {
     };
   }, []);
   return (
-    <div className="pointer-events-none flex h-full flex-col justify-end bg-gradient-to-t from-ink via-ink/80 to-transparent p-5 pb-24 md:justify-center md:p-16">
+    <div data-no-orbit className="pointer-events-auto flex h-full touch-pan-y flex-col justify-end overflow-y-auto bg-gradient-to-t from-ink via-ink/80 to-transparent p-5 pb-10 md:justify-center md:p-16">
       <p className="font-sans text-xs tracking-[0.28em] text-muted uppercase">Selena's watch</p>
       <h1 className="mt-2 max-w-[calc(100vw-10rem)] font-display text-5xl leading-none text-paper md:max-w-xl md:text-7xl">
         Rich <span className="leak-text">Integrity</span>
@@ -227,6 +262,7 @@ function Title() {
       {confirmDose && (
         <div
           role="alertdialog"
+          aria-modal="true"
           aria-label="Start a new run?"
           data-start-confirm
           className="pointer-events-auto mt-4 max-w-md rounded-2xl bg-ink/95 px-4 py-3 ring-2 ring-paper"
@@ -415,6 +451,15 @@ function PartyDock() {
 function ExploreControls({ hint }: { hint: string | null }) {
   const interact = useGame((s) => s.interact);
   const fire = useGame((s) => s.fire);
+  // Nub position in React state: joy.x/y are plain module values, so the
+  // old transform read them once and the nub never visibly moved.
+  const [nub, setNub] = useState({ x: 0, y: 0 });
+  const releaseStick = () => {
+    joy.x = 0;
+    joy.y = 0;
+    setNub({ x: 0, y: 0 });
+  };
+  useEffect(() => releaseStick, []);
   return (
     <>
       {hint && (
@@ -422,22 +467,24 @@ function ExploreControls({ hint }: { hint: string | null }) {
           {hint}
         </div>
       )}
-      <div
-        aria-hidden
-        className="pointer-events-auto absolute bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] left-3 stick grid place-items-center md:hidden"
-        onPointerDown={(e) => {
-          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-          moveStick(e);
-        }}
-        onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) moveStick(e);
-        }}
-        onPointerUp={() => {
-          joy.x = 0;
-          joy.y = 0;
-        }}
-      >
-        <span className="nub" style={{ transform: `translate(${joy.x * 28}px, ${-joy.y * 28}px)` }} />
+      <div className="pointer-events-none absolute bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] left-3 flex flex-col items-center gap-1 md:hidden">
+        <div
+          aria-hidden
+          data-move-stick
+          className="pointer-events-auto stick grid place-items-center"
+          onPointerDown={(e) => {
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            setNub(moveStick(e));
+          }}
+          onPointerMove={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) setNub(moveStick(e));
+          }}
+          onPointerUp={releaseStick}
+          onPointerCancel={releaseStick}
+        >
+          <span className="nub" style={{ transform: `translate(${nub.x * 28}px, ${-nub.y * 28}px)` }} />
+        </div>
+        <span className="pointer-events-none font-sans text-[10px] tracking-[0.18em] text-paper/80 uppercase">Move</span>
       </div>
       <div className="pointer-events-auto absolute right-3 bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] flex flex-col gap-2 md:hidden">
         <button type="button" className="min-h-12 min-w-16 rounded-full bg-ink/80 px-4 font-sans text-paper leak-ring" onClick={interact}>
@@ -467,6 +514,7 @@ function moveStick(e: ReactPointerEvent<HTMLDivElement>) {
   const dy = (rect.top + rect.height / 2 - e.clientY) / (rect.height / 2);
   joy.x = Math.max(-1, Math.min(1, dx));
   joy.y = Math.max(-1, Math.min(1, dy));
+  return { x: joy.x, y: joy.y };
 }
 
 function LookStick({ className, recenter = false }: { className: string; recenter?: boolean }) {
@@ -530,12 +578,17 @@ function Talk() {
   const index = useGame((s) => s.talkIndex);
   const next = useGame((s) => s.advanceTalk);
   const line = talk[index];
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    btnRef.current?.focus();
+  }, [index]);
   if (!line) return null;
   return (
     // A real <button>: Enter/Space activate it natively, exactly once. The
     // global key handler steps aside for focused controls (Game.tsx), so
     // there is no double-advance and focus is never blurred away.
     <button
+      ref={btnRef}
       type="button"
       data-talk
       aria-label={`Continue dialogue. ${line.speaker}: ${line.text}`}
@@ -581,11 +634,12 @@ function Battle() {
           <button
             key={f.id}
             type="button"
-            disabled={phase !== "choose"}
+            disabled={phase !== "choose" || f.vigor <= 0}
+            aria-label={f.vigor <= 0 ? `${f.name}, down` : `Target ${f.name}`}
             onClick={() => pick(f.id)}
             className={`pointer-events-auto min-h-11 rounded-2xl bg-ink/80 px-3 text-left ${targetId === f.id ? "leak-ring" : ""}`}
           >
-            <span className="block font-sans text-xs text-paper">{f.name}</span>
+            <span className="block font-sans text-xs text-paper">{f.name}{f.vigor <= 0 ? " · down" : ""}</span>
             <span className="bar vigor mt-1 block w-24">
               <span style={{ width: `${(f.vigor / f.vigorMax) * 100}%` }} />
             </span>
@@ -626,7 +680,9 @@ function Actions() {
   const store = useGame;
   const pause = useGame((s) => s.togglePause);
   const dose = useGame((s) => s.usePotion);
+  const antidote = useGame((s) => s.useAntidote);
   const potions = useGame((s) => s.items.potion);
+  const antidotes = useGame((s) => s.items.antidote);
   const focus = useGame((s) => s.ringFocus);
   const holding = useGame((s) => s.regroupHold);
   const setFocus = useGame((s) => s.setRingFocus);
@@ -717,6 +773,10 @@ function Actions() {
           <span className="inline-flex items-center gap-2"><FlaskConical className="size-4" /> Dose {potions}</span>
           <span className="text-[11px] text-ink/70"><span className="hidden md:inline">Q · </span>Y on pad</span>
         </button>
+        <button type="button" data-antidote className={`${side} text-paper leak-ring`} onClick={antidote}>
+          <span>Antidote {antidotes}</span>
+          <span className="text-[11px] text-muted">clears poison</span>
+        </button>
         <button type="button" data-halt className={`${side} text-paper leak-ring`} onClick={pause}>
           <span>Halt</span>
           <span className="text-[11px] text-muted">Esc / Start also pause</span>
@@ -760,12 +820,22 @@ function useQteShown() {
   useLayoutEffect(() => {
     let a = 0;
     let b = 0;
+    let done = false;
+    const fire = () => {
+      if (done) return;
+      done = true;
+      shown(seq);
+    };
     a = requestAnimationFrame(() => {
-      b = requestAnimationFrame(() => shown(seq));
+      b = requestAnimationFrame(fire);
     });
+    // Fallback: rAF never fires in a hidden/occluded tab, so the window
+    // would never start and the prompt would hang forever.
+    const t = window.setTimeout(fire, 300);
     return () => {
       cancelAnimationFrame(a);
       cancelAnimationFrame(b);
+      window.clearTimeout(t);
     };
   }, [seq, shown]);
 }
@@ -843,9 +913,11 @@ function PauseMenu() {
   const hi = useGame((s) => s.contrast);
   const qteExtended = useGame((s) => s.qteExtended);
   const toggleQteExtended = useGame((s) => s.toggleQteExtended);
+  const antidote = useGame((s) => s.useAntidote);
+  const modalRef = useModal<HTMLDivElement>();
   return (
     <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/80 p-4">
-      <div className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-ink p-5 leak-ring">
+      <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Halted menu" tabIndex={-1} className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-ink p-5 leak-ring">
         <h2 className="font-display text-3xl text-paper">Halted</h2>
         <p className="mt-1 font-sans text-sm text-muted">The watch is still.</p>
         <ul className="mt-4 space-y-3">
@@ -877,8 +949,9 @@ function PauseMenu() {
         )}
         {marks.length > 0 && <p className="mt-1 font-sans text-xs text-muted">{marks.join(" · ")}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
-          <button type="button" className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={resume}>Resume</button>
+          <button type="button" data-autofocus className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={resume}>Resume</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
+          <button type="button" data-antidote className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={antidote}>Use antidote ({items.antidote})</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>{hi ? "Contrast on" : "Contrast"}</button>
           <button type="button" aria-pressed={musicMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>{musicMuted ? "Music off" : "Music on"}</button>
@@ -935,11 +1008,12 @@ function SaveLoad() {
   const assetsReady = useGame((s) => s.assetsReady);
   const notices = useGame((s) => s.saveNotices);
   const canSave = from === "halted";
+  const modalRef = useModal<HTMLDivElement>();
   const loadIt = (w: SaveWhere) => load(w);
   const btn = "pointer-events-auto min-h-11 rounded-full px-4 font-sans text-sm disabled:opacity-40";
   return (
     <div data-save-load={from} className="pointer-events-auto absolute inset-0 z-40 flex overflow-y-auto bg-ink/85 p-4">
-      <div className="m-auto w-full max-w-3xl rounded-3xl bg-ink p-5 leak-ring">
+      <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Save and load" tabIndex={-1} className="m-auto w-full max-w-3xl rounded-3xl bg-ink p-5 leak-ring">
         <h2 className="text-center font-display text-3xl text-paper">Save / Load</h2>
         {canSave && <p className="mt-1 text-center font-sans text-sm text-muted">Current run · {REGION_META[region].name} · {formatTime(remaining)} left</p>}
         <p className="text-center font-sans text-xs text-muted">Back / B / Start / Esc · {canSave ? "returns to Halted" : "returns to Title"}</p>
@@ -981,7 +1055,7 @@ function SaveLoad() {
           <button type="button" data-back className={`${btn} text-paper leak-ring`} onClick={back}>Back</button>
         </div>
         {confirm !== null && (
-          <div role="alertdialog" aria-label={`Overwrite slot ${confirm + 1}?`} data-overwrite-confirm className="mx-auto mt-4 max-w-md rounded-2xl bg-ink px-4 py-3 text-center ring-2 ring-paper">
+          <div role="alertdialog" aria-modal="true" aria-label={`Overwrite slot ${confirm + 1}?`} data-overwrite-confirm className="mx-auto mt-4 max-w-md rounded-2xl bg-ink px-4 py-3 text-center ring-2 ring-paper">
             <p className="font-display text-xl text-paper">Overwrite slot {confirm + 1}?</p>
             {saves.slots[confirm] && <p className="font-sans text-sm text-muted">{saveLine(saves.slots[confirm]!)} will be replaced.</p>}
             <p className="font-sans text-xs text-muted">This cannot be undone. Manual Save never writes the autosave row.</p>
@@ -1025,8 +1099,9 @@ function GameOver() {
     }, 42);
     return () => window.clearInterval(id);
   }, [joke]);
+  const modalRef = useModal<HTMLDivElement>();
   return (
-    <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/88 p-5" data-region={region}>
+    <div ref={modalRef} role="alertdialog" aria-modal="true" aria-label="Game over" tabIndex={-1} className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/88 p-5" data-region={region}>
       <div className="w-full max-w-lg text-center">
         <p className="font-display text-5xl text-paper">Noooo!</p>
         <div className="mx-auto mt-4 w-fit" data-stage={4}>
@@ -1034,12 +1109,13 @@ function GameOver() {
             <i className="drip" />
           </div>
         </div>
-        <p className="mt-6 font-display text-2xl leading-snug text-paper">{joke.slice(0, n)}</p>
+        <p className="mt-6 font-display text-2xl leading-snug text-paper" aria-hidden>{joke.slice(0, n)}</p>
+        <p role="alert" className="sr-only">Game over. {joke} Walter's time has run out. You failed.{reason === "wipe" ? " The party is down." : ""}</p>
         {done && <p className="mt-3 font-sans text-base text-muted">Walter's time has run out… You failed.</p>}
         {done && reason === "wipe" && <p className="mt-1 font-sans text-sm text-muted">The party is down. {JOKES[region] ? "" : ""}</p>}
         {done && (
           <div className="mt-6 flex justify-center gap-3">
-            <button type="button" disabled={!assetsReady} className="min-h-12 rounded-full bg-good px-5 font-sans text-ink disabled:opacity-40" onClick={retry}>Retry</button>
+            <button type="button" autoFocus disabled={!assetsReady} className="min-h-12 rounded-full bg-good px-5 font-sans text-ink disabled:opacity-40" onClick={retry}>Retry</button>
             <button type="button" className="min-h-12 rounded-full bg-danger px-5 font-sans text-paper" onClick={title}>Main menu</button>
           </div>
         )}
@@ -1049,17 +1125,18 @@ function GameOver() {
 }
 
 function Success() {
+  const modalRef = useModal<HTMLDivElement>();
   const title = useGame((s) => s.toTitle);
   const again = useGame((s) => s.start);
   const dose = useGame((s) => s.dose);
   return (
-    <div className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/75 p-5">
+    <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Delivered" tabIndex={-1} className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/75 p-5">
       <div className="max-w-lg text-center">
         <p className="font-sans text-xs tracking-widest text-muted uppercase">Delivered</p>
         <h2 className="mt-2 font-display text-4xl text-paper">Dad, I got the medicine!</h2>
         <p className="mt-3 font-sans text-base text-paper/90">Walter's breath catches, then deepens. The cracked pill holds.</p>
         <div className="mt-6 flex justify-center gap-3">
-          <button type="button" className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink" onClick={() => again(dose)}>Again</button>
+          <button type="button" data-autofocus className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink" onClick={() => again(dose)}>Again</button>
           <button type="button" className="min-h-12 rounded-full px-5 font-sans text-paper leak-ring" onClick={title}>Main menu</button>
         </div>
       </div>
@@ -1070,14 +1147,16 @@ function Success() {
 function Victory() {
   const v = useGame((s) => s.victory);
   const close = useGame((s) => s.dismissVictory);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!v) return;
+    btnRef.current?.focus();
     const id = window.setTimeout(close, 6000);
     return () => window.clearTimeout(id);
   }, [v, close]);
   if (!v) return null;
   return (
-    <button type="button" data-victory aria-label="Dismiss victory summary" className="pointer-events-auto absolute top-1/4 left-1/2 w-72 -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close}>
+    <button ref={btnRef} type="button" data-victory aria-label={`Victory. ${v.foes}. Plus ${v.xp} XP each. ${v.levels.join(". ")} ${v.items.length ? `Found: ${v.items.join(", ")}.` : "No items."} Dismiss victory summary.`} className="pointer-events-auto absolute top-1/4 left-1/2 w-72 -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close}>
       <span className="block font-sans text-xs tracking-widest text-muted uppercase">Victory</span>
       <span className="block mt-1 font-display text-lg leading-snug text-paper">{v.foes}</span>
       <span className="block mt-2 font-sans text-sm text-paper">+{v.xp} XP each</span>
