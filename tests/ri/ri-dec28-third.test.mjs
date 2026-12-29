@@ -251,7 +251,7 @@ test("service worker: registered in production only, from the site root", () => 
   assert.ok(existsSync(path.join(ROOT, "public/sw.js")), "public/sw.js ships in the build output");
   const reg = code("serviceWorker.ts");
   assert.match(reg, /import\.meta\.env\.PROD/);
-  assert.match(reg, /register\("\/sw\.js", \{ scope: "\/" \}\)/);
+  assert.match(reg, /register\("\/sw\.js", \{ scope: "\/", updateViaCache: "none" \}\)/);
   assert.match(code("Game.tsx"), /registerServiceWorker\(\)/);
 });
 

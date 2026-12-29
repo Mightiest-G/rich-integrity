@@ -30,10 +30,14 @@ function prefStorage(st?: PrefStorage | null): PrefStorage | null {
 
 export function loadAudioPrefs(st?: PrefStorage | null): AudioPrefs {
   const s = prefStorage(st);
-  return {
-    musicMuted: s?.getItem(MUSIC_MUTED_KEY) === "1",
-    sfxMuted: s?.getItem(SFX_MUTED_KEY) === "1",
-  };
+  try {
+    return {
+      musicMuted: s?.getItem(MUSIC_MUTED_KEY) === "1",
+      sfxMuted: s?.getItem(SFX_MUTED_KEY) === "1",
+    };
+  } catch {
+    return { musicMuted: false, sfxMuted: false };
+  }
 }
 
 export function saveAudioPrefs(prefs: AudioPrefs, st?: PrefStorage | null): void {
@@ -409,8 +413,12 @@ export function playSfx(name: string, fallback?: BlipKind, gain = 0.66, rate = 1
     return;
   }
   const audio = ctx;
+  const askedAt = performance.now();
   loadBuffer(url).then((buf) => {
     if (sfxMuted || audio !== ctx) return;
+    // Stale SFX: a clip that took >1.2 s to arrive belongs to a moment
+    // that has passed (fight over, new region) -- drop it, don't fire late.
+    if (performance.now() - askedAt > 1200) return;
     // Real file is primary. The synth blip is a load-failure fallback only —
     // firing it up front double-hits every first-time SFX (blip, then file).
     if (!buf) {

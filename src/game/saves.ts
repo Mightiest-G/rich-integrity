@@ -2,7 +2,7 @@
 // One load-only autosave row plus three manual slots. The old single key
 // "rich-integrity-v1" is migrated once, and only removed after the copy reads
 // back field-for-field identical.
-import { EMPTY_FLAGS, ENCOUNTERS } from "./data.ts";
+import { EMPTY_FLAGS, ENCOUNTERS, SPOTS } from "./data.ts";
 import { heroStats } from "./stats.ts";
 import type { Dose, Flags, HeroId, HeroState, Items, RegionId } from "./types.ts";
 
@@ -63,6 +63,13 @@ const FLAG_KEYS = [
   "intro", "pondTalk", "grassTalk", "castleTalk", "grannyCookie", "grannyGift",
 ] as const;
 const ENCOUNTER_IDS = new Set(Object.values(ENCOUNTERS).flatMap((list) => list.map((e) => e.id)));
+/** One-time spots record themselves in `defeated` too (chest/bark/vial/
+ *  spikes). Round 10 HIGH: the parser kept only encounter ids, so those
+ *  four were dropped on every load and could be farmed forever. */
+export const ONE_TIME_SPOT_IDS = Object.values(SPOTS).flatMap((list) =>
+  list.filter((sp) => ["chest", "bark", "vial", "spikes"].includes(sp.kind)).map((sp) => sp.id),
+);
+const DEFEATED_IDS = new Set([...ENCOUNTER_IDS, ...ONE_TIME_SPOT_IDS]);
 /** The only two watch lengths a v1 save can legitimately carry. */
 export const DOSE_MS: Record<Dose, number> = { trial: 20 * 60 * 1000, full: 300 * 60 * 1000 };
 const LEVEL_MAX = 50; // grantXp stops levelling here
@@ -166,8 +173,11 @@ export function parseSaveDetailed(raw: string | null): ParsedSave {
     const durationMs = DOSE_MS[dose];
     if (d.durationMs !== durationMs) issues.push("watch length did not match the dose");
     const remainingMs = clamp("watch time left", d.remainingMs, 0, durationMs);
-    const item = (label: string, v: unknown) =>
-      finite(v) ? clamp(label, v, 0, ITEM_MAX, true) : 0;
+    const item = (label: string, v: unknown) => {
+      if (v === undefined) return 0;
+      if (!finite(v)) { issues.push(`${label} was unreadable`); return 0; }
+      return clamp(label, v, 0, ITEM_MAX, true);
+    };
     if (d.items !== undefined && (typeof d.items !== "object" || d.items === null)) {
       issues.push("save items were unreadable");
     }
@@ -204,8 +214,8 @@ export function parseSaveDetailed(raw: string | null): ParsedSave {
       party,
       items: { potion: item("potions", d.items?.potion), antidote: item("antidotes", d.items?.antidote) },
       flags,
-      defeated: strings("defeated encounter", d.defeated, (s) => ENCOUNTER_IDS.has(s)),
-      marks: strings("mark", d.marks, (s) => s.trim().length > 0 && s.length <= 80).slice(0, 50),
+      defeated: strings("defeated encounter", d.defeated, (s) => DEFEATED_IDS.has(s)),
+      marks: strings("mark", d.marks, (s) => /^[\w \u2019'-]{1,40}$/.test(s.trim())).slice(0, 50),
       remainingMs,
       durationMs,
       dose,
@@ -215,11 +225,12 @@ export function parseSaveDetailed(raw: string | null): ParsedSave {
       contrast: d.contrast === true,
     };
     if (d.savedAt !== undefined) {
-      if (finite(d.savedAt) && d.savedAt >= 0) save.savedAt = d.savedAt;
+      // Future-dated stamps would win newestSave() forever (tamper).
+      if (finite(d.savedAt) && d.savedAt >= 0 && d.savedAt <= Date.now() + 60_000) save.savedAt = d.savedAt;
       else issues.push("save time was unreadable");
     }
     if (d.seq !== undefined) {
-      if (finite(d.seq) && d.seq >= 0) save.seq = Math.floor(d.seq);
+      if (finite(d.seq) && d.seq >= 0 && d.seq <= 1_000_000) save.seq = Math.floor(d.seq);
       else issues.push("save order stamp was unreadable");
     }
     return { save, issues };
@@ -304,7 +315,7 @@ function stamp(save: Save, st: SaveStorage | null, now: number): Save {
 export function writeAuto(save: Save, now = Date.now(), st?: SaveStorage | null): Save {
   const s = storage(st);
   const out = stamp(save, s, now);
-  s?.setItem(AUTO_KEY, JSON.stringify(out));
+  try { s?.setItem(AUTO_KEY, JSON.stringify(out)); } catch { /* quota/private: game continues unsaved */ }
   return out;
 }
 
@@ -313,7 +324,7 @@ export function writeSlot(slot: number, save: Save, now = Date.now(), st?: SaveS
   if (!isSlot(slot)) throw new Error("manual save must target slot 1-3, never the autosave row");
   const s = storage(st);
   const out = stamp(save, s, now);
-  s?.setItem(SLOT_KEYS[slot], JSON.stringify(out));
+  try { s?.setItem(SLOT_KEYS[slot], JSON.stringify(out)); } catch { /* quota/private: caller re-reads rows */ }
   return out;
 }
 

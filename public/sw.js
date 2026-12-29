@@ -108,6 +108,21 @@ function pruneRuntimeGenerations() {
     });
 }
 
+/* Runtime cache cap: versioned pruning only handled ?v= assets; fonts
+   and unversioned models grew the cache forever. Keep newest 400. */
+var RUNTIME_MAX_ENTRIES = 400;
+function pruneRuntimeCap(cache) {
+  if (!cache.keys) return Promise.resolve();
+  return cache.keys().then(function (requests) {
+    if (requests.length <= RUNTIME_MAX_ENTRIES) return undefined;
+    return Promise.all(
+      requests.slice(0, requests.length - RUNTIME_MAX_ENTRIES).map(function (req) {
+        return cache.delete(req);
+      }),
+    );
+  }).catch(function () { return undefined; });
+}
+
 function cachePut(cacheName, request, response) {
   if (!response || (response.status !== 200 && response.type !== "opaque")) return Promise.resolve();
   var copy = response.clone();
@@ -116,7 +131,8 @@ function cachePut(cacheName, request, response) {
     .open(cacheName)
     .then(function (cache) {
       return cache.put(request, copy).then(function () {
-        if (cacheName === RUNTIME_CACHE) return pruneStaleVersions(cache, url);
+        if (cacheName === RUNTIME_CACHE)
+          return pruneStaleVersions(cache, url).then(function () { return pruneRuntimeCap(cache); });
         return undefined;
       });
     })
@@ -223,6 +239,9 @@ self.addEventListener("activate", function (event) {
         return pruneRuntimeGenerations();
       })
       .then(function () {
+        return caches.open(RUNTIME_CACHE).then(pruneRuntimeCap);
+      })
+      .then(function () {
         return self.clients.claim();
       }),
   );
@@ -257,10 +276,11 @@ function cacheNameFor(url) {
   return null;
 }
 
-function networkFirst(request, cacheKey) {
+function networkFirst(request, cacheKey, event) {
   return fetch(request)
     .then(function (response) {
-      cachePut(SHELL_CACHE, cacheKey || request, response);
+      var put = cachePut(SHELL_CACHE, cacheKey || request, response);
+      if (event && event.waitUntil) event.waitUntil(put);
       return response;
     })
     .catch(function () {
@@ -274,7 +294,7 @@ function networkFirst(request, cacheKey) {
 /* Media elements ask for byte ranges. Answer from the full cached copy
    (fetching and caching the whole file first when needed) so audio
    works offline instead of bypassing the cache entirely. */
-function rangeFromCache(request, cacheName) {
+function rangeFromCache(request, cacheName, event) {
   return caches.open(cacheName).then(function (cache) {
     // Exact URL match: ignoreSearch here served the previous ?v=
     // generation of an audio file forever after an asset bump.
@@ -282,13 +302,15 @@ function rangeFromCache(request, cacheName) {
       if (full) return full;
       return fetch(request.url).then(function (res) {
         if (!res.ok) return res;
-        cache
+        var put = cache
           .put(request.url, res.clone())
           .then(function () {
-            if (cacheName === RUNTIME_CACHE) return pruneStaleVersions(cache, request.url);
+            if (cacheName === RUNTIME_CACHE)
+              return pruneStaleVersions(cache, request.url).then(function () { return pruneRuntimeCap(cache); });
             return undefined;
           })
           .catch(function () {});
+        if (event && event.waitUntil) event.waitUntil(put);
         return res;
       });
     });
@@ -336,24 +358,24 @@ self.addEventListener("fetch", function (event) {
   var url = new URL(request.url);
 
   if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request, "/"));
+    event.respondWith(networkFirst(request, "/", event));
     return;
   }
   if (isManifest(url)) {
-    event.respondWith(networkFirst(request));
+    event.respondWith(networkFirst(request, null, event));
     return;
   }
   var cacheName = cacheNameFor(url);
   if (!cacheName) return;
   if (request.headers.get("range")) {
-    event.respondWith(rangeFromCache(request, cacheName));
+    event.respondWith(rangeFromCache(request, cacheName, event));
     return;
   }
   event.respondWith(
     caches.match(request).then(function (cached) {
       if (cached) return cached;
       return fetch(request).then(function (response) {
-        cachePut(cacheName, request, response);
+        if (event.waitUntil) event.waitUntil(cachePut(cacheName, request, response));
         return response;
       });
     }),

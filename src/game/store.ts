@@ -28,6 +28,7 @@ import { createHold, REGROUP_HOLD_MS, RING, type HoldSource } from "./controls.t
 import {
   hasAnySave,
   isSlot,
+  LEGACY_KEY,
   listSaves,
   migrateLegacy,
   newestSave,
@@ -62,6 +63,12 @@ import type {
 } from "./types.ts";
 
 const TRIAL_MS = 20 * 60 * 1000;
+export const ITEM_CAP = 99;
+/** Every item gain goes through here: counts used to pass 99 in-game and
+ *  only clamp back on save-load, so the HUD lied about what you kept. */
+export function gainItem(items: Items, kind: keyof Items, n = 1): Items {
+  return { ...items, [kind]: Math.min(ITEM_CAP, items[kind] + n) };
+}
 const FULL_MS = 300 * 60 * 1000;
 
 function click() {
@@ -536,6 +543,8 @@ export const useGame = create<GameStore>((set, get) => {
       playSfx("Defeat Stinger");
       set({
         phase: "gameover",
+        toast: null,
+        floats: [],
         failReason: "wipe",
         joke: JOKES[s.region],
         party: copyBack(s.fighters),
@@ -579,13 +588,13 @@ export const useGame = create<GameStore>((set, get) => {
     const items = { ...s.items };
     const got: string[] = [];
     if (s.encounterId === "f-beast") {
-      items.antidote += 1;
+      items.antidote = Math.min(ITEM_CAP, items.antidote + 1);
       got.push("Antidote herb");
     } else if (s.encounterId === "g-spirit") {
       got.push("Castle map");
     }
     if (Math.random() < 0.35 || s.fighters.some((f) => f.side === "enemy" && f.mini)) {
-      items.potion += 1;
+      items.potion = Math.min(ITEM_CAP, items.potion + 1);
       got.push("Potion");
     }
     const foes = s.fighters.filter((f) => f.side === "enemy").map((f) => f.name);
@@ -825,11 +834,11 @@ export const useGame = create<GameStore>((set, get) => {
   playAct(kind, clip, ms, pt);
 }
 
-function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[], sound?: { rate?: number; attack?: string }) {
+function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[], sound?: { rate?: number; attack?: string; keepGauge?: boolean }) {
     const bonus = 1 + get().chain * 0.05;
     let used = mult * bonus;
     let executed = false;
-    if (attacker.kind === "pusher" && attacker.gauge >= 100 && mult > 0) {
+    if (attacker.kind === "pusher" && attacker.gauge >= 100 && mult > 0 && !sound?.keepGauge) {
       attacker.gauge = 0;
       if (!target.boss && !target.mini) {
         target.vigor = 0;
@@ -1087,8 +1096,13 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       const gate = retryAssetGate(get().assetsGate);
       set({ assetsGate: gate, assetsReady: false, assetsRetry: gate.generation, assetsError: null });
     },
-    qteExtended:
-      typeof window !== "undefined" && window.localStorage?.getItem(QTE_EXTENDED_KEY) === "1",
+    qteExtended: (() => {
+      try {
+        return typeof window !== "undefined" && window.localStorage?.getItem(QTE_EXTENDED_KEY) === "1";
+      } catch {
+        return false; // storage denied (private mode): default off, never crash boot
+      }
+    })(),
     toggleQteExtended: () => {
       click();
       const next = !get().qteExtended;
@@ -1173,6 +1187,15 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     boot: () => {
       migrateLegacy();
       set({ hasSave: hasAnySave(), saves: listSaves(), saveNotices: saveNotices() });
+      // Cross-tab: another tab saving/loading must refresh this tab's
+      // rows instead of showing (and overwriting from) a stale list.
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function" && !(window as unknown as { __riStorageBound?: boolean }).__riStorageBound) {
+        (window as unknown as { __riStorageBound?: boolean }).__riStorageBound = true;
+        window.addEventListener("storage", (e) => {
+          if (e.key && !e.key.startsWith(LEGACY_KEY)) return;
+          set({ hasSave: hasAnySave(), saves: listSaves(), saveNotices: saveNotices() });
+        });
+      }
     },
 
     openSaveLoad: (from) => {
@@ -1298,7 +1321,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       });
       checkpoint(true);
       later(() => {
-        if (get().phase === "explore" && get().region === "forest" && !get().flags.intro) {
+        // Stale-timer guard: a load/title/pause inside the 1.6 s window
+        // must not have the intro talk forced over it.
+        if (get().phase === "explore" && get().region === "forest" && !get().flags.intro && !get().saveMenu) {
           set({ flags: { ...get().flags, intro: true } });
           say(TALKS.forest);
         }
@@ -1358,6 +1383,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           const party = { ...get().party };
           for (const id of HERO_ORDER) {
             const max = heroStats(id, party[id].level, flags);
+            if (party[id].vigor <= 0) continue; // cookies don't revive the dead
             party[id] = {
               ...party[id],
               vigor: Math.min(max.vigorMax, party[id].vigor + Math.round(max.vigorMax * fracV)),
@@ -1374,7 +1400,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           flags.grannyGift = true;
           flags.grannyCookie = true;
           marks.add("Esmeralda's sweets");
-          items.potion += 1;
+          items.potion = Math.min(ITEM_CAP, items.potion + 1);
           set({ flags, items, marks: [...marks], party: mend(0.45, 0.2) });
           playSfx("Healing Potion Drink", "ui");
           say([
@@ -1400,7 +1426,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       }
       if (spot.id === "chest-f") {
         if (s.defeated.includes("chest-f")) return note("Empty.");
-        items.potion += 1;
+        items.potion = Math.min(ITEM_CAP, items.potion + 1);
         set({ items, defeated: [...s.defeated, "chest-f"] });
         note("A moss chest. One potion.");
         playSfx("Chest Open", "ui");
@@ -1441,7 +1467,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       }
       if (spot.id === "bark") {
         if (s.defeated.includes("bark")) return note("The willow is stripped.");
-        items.antidote += 1;
+        items.antidote = Math.min(ITEM_CAP, items.antidote + 1);
         set({ items, defeated: [...s.defeated, "bark"] });
         playSfx("Mana Potion Sip");
         note("Bark strips. An antidote.");
@@ -1480,7 +1506,8 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         if (s.defeated.includes("vial")) return note("Glass and nothing else.");
         const party = { ...s.party };
         const hurt = Math.random() < 0.5;
-        const id = HERO_ORDER.slice().sort((a, b) => party[a].vigor / heroStats(a, party[a].level, flags).vigorMax - party[b].vigor / heroStats(b, party[b].level, flags).vigorMax)[0];
+        const livingIds = HERO_ORDER.filter((hid) => party[hid].vigor > 0);
+        const id = (livingIds.length ? livingIds : HERO_ORDER).slice().sort((a, b) => party[a].vigor / heroStats(a, party[a].level, flags).vigorMax - party[b].vigor / heroStats(b, party[b].level, flags).vigorMax)[0];
         const max = heroStats(id, party[id].level, flags).vigorMax;
         if (hurt) party[id] = { ...party[id], vigor: Math.max(1, party[id].vigor - 30) };
         else party[id] = { ...party[id], vigor: Math.min(max, party[id].vigor + 50) };
@@ -1717,7 +1744,8 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           const t = one();
           if (t && t.vigor > 0 && !t.boss && !t.mini && Math.random() < 0.8) {
             t.vigor = Math.max(1, Math.floor(t.vigor * 0.5));
-            pushLog(`${t.name} is cut in half where it counts.`);
+            t.sunder = Math.max(t.sunder, 2); // blurb says sunder; strike() reads this
+            pushLog(`${t.name} is cut in half where it counts. Sundered.`);
           }
         } else if (skill.id === "scourge") {
           for (const t of foes()) {
@@ -1745,7 +1773,10 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         } else if (skill.id === "charger") {
           me.gauge = Math.min(100, me.gauge + 50);
           const t = one();
-          if (t) hitEnemy(me, t, me.gauge >= 100 ? 1.4 : 0.45, fs);
+          // Charger FILLS the gauge; the full-gauge execute belongs to
+          // the next attack, not this charging hit (it used to consume
+          // the gauge it just filled and execute on the spot).
+          if (t) hitEnemy(me, t, 0.45, fs, { keepGauge: true });
           pushLog(`Sword gauge ${me.gauge}.`);
         } else if (skill.id === "surge") {
           for (const t of foes().slice(0, 4)) {
@@ -1914,7 +1945,12 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         // fighters so the pause menu and any battle save show live health.
         const live = s.fighters.filter((f) => f.side === "party");
         if (live.length) {
-          const target = live.slice().sort((a, b) => a.vigor / a.vigorMax - b.vigor / b.vigorMax)[0];
+          // Living first: auto-potion used to revive a downed hero when
+          // the player meant to heal a hurt living one. Revive only
+          // when no living hero needs it (explicit by elimination).
+          const hurtLiving = live.filter((f) => f.vigor > 0 && f.vigor < f.vigorMax);
+          const pool = hurtLiving.length ? hurtLiving : live;
+          const target = pool.slice().sort((a, b) => a.vigor / a.vigorMax - b.vigor / b.vigorMax)[0];
           const actual = Math.min(target.vigorMax, target.vigor + Math.round(target.vigorMax * 0.35)) - target.vigor;
           if (actual <= 0) return note("Everyone is already at full vigor.");
           const fighters = s.fighters.map((f) => (f.id === target.id ? { ...f, vigor: f.vigor + actual } : f));
@@ -1944,7 +1980,10 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
           return;
         }
         const party = { ...s.party };
-        const id = HERO_ORDER.slice().sort(
+        const hurtLivingIds = HERO_ORDER.filter(
+          (hid) => party[hid].vigor > 0 && party[hid].vigor < heroStats(hid, party[hid].level, s.flags).vigorMax,
+        );
+        const id = (hurtLivingIds.length ? hurtLivingIds : HERO_ORDER).slice().sort(
           (a, b) =>
             party[a].vigor / heroStats(a, party[a].level, s.flags).vigorMax -
             party[b].vigor / heroStats(b, party[b].level, s.flags).vigorMax,
@@ -2073,6 +2112,8 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         clearTimers();
         set({
           phase: "gameover",
+          toast: null,
+          floats: [],
           failReason: "timer",
           joke: JOKES[s.region],
           remainingMs: 0,
@@ -2104,7 +2145,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       const stats = heroStats(id, before.level, flags);
       party[id] = {
         ...before,
-        vigor: Math.min(stats.vigorMax, before.vigor + Math.round(stats.vigorMax * 0.1)),
+        vigor: before.vigor <= 0 ? 0 : Math.min(stats.vigorMax, before.vigor + Math.round(stats.vigorMax * 0.1)),
         div: Math.min(stats.divMax, before.div + Math.round(stats.divMax * 0.1)),
       };
     }
@@ -2121,19 +2162,29 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     const s = get();
     if (id === "fish") {
       const party = { ...s.party };
-      const hid = HERO_ORDER.slice().sort((a, b) => party[a].vigor - party[b].vigor)[0];
+      const catches = s.marks.filter((m) => m.startsWith("Fish caught")).length;
+      if (catches >= 3) {
+        set({ phase: "explore", field: null });
+        note("The shallows are fished out. The pond keeps the rest.");
+        playSfx("Water Splash");
+        return;
+      }
+      const livingIds = HERO_ORDER.filter((hid) => party[hid].vigor > 0);
+      const hid = (livingIds.length ? livingIds : HERO_ORDER).slice().sort((a, b) => party[a].vigor - party[b].vigor)[0];
       const max = heroStats(hid, party[hid].level, s.flags).vigorMax;
-      party[hid] = { ...party[hid], vigor: Math.min(max, party[hid].vigor + 50) };
+      const healed = party[hid].vigor > 0 ? Math.min(max, party[hid].vigor + 50) - party[hid].vigor : 0;
+      party[hid] = { ...party[hid], vigor: party[hid].vigor + healed };
       const marks = new Set(s.marks);
       marks.add("Line cast");
+      marks.add(`Fish caught ${catches + 1}`);
       set({
         phase: "explore",
         field: null,
         party,
-        items: { ...s.items, potion: s.items.potion + 1 },
+        items: gainItem(s.items, "potion"),
         marks: [...marks],
       });
-      note("A fish. +50 vigor, and a potion for later.");
+      note(`A fish. +${healed} vigor, and a potion for later.`);
       playSfx("Water Splash");
       playSfx("Healing Potion Drink", "heal");
       return;
@@ -2161,7 +2212,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       party.warden = { ...party.warden, vigor: Math.max(0, party.warden.vigor - loss) };
       set({ phase: "explore", field: null, party, defeated: [...s.defeated, "spikes"] });
       if (party.warden.vigor <= 0 && party.pusher.vigor <= 0 && party.trippy.vigor <= 0) {
-        set({ phase: "gameover", failReason: "wipe", joke: JOKES[s.region] });
+        set({ phase: "gameover", toast: null, floats: [], failReason: "wipe", joke: JOKES[s.region] });
         return;
       }
       note(`The spikes catch Warden for ${loss}.`);
@@ -2271,6 +2322,7 @@ export function tryExit() {
   writeAuto(save);
   useGame.setState({ hasSave: true, saves: listSaves() });
   later(() => {
+    if (useGame.getState().phase !== "explore" || useGame.getState().region !== next) return;
     const flags = { ...useGame.getState().flags };
     if (next === "pond" && !flags.pondTalk) {
       flags.pondTalk = true;
@@ -2295,7 +2347,7 @@ function startEncounter(id: string) {
   acted.clear();
   const heroes = HERO_ORDER.map((hid) => heroFighter(hid, s.party[hid].level, s.party[hid].vigor, s.party[hid].div, s.flags, s.party[hid].poison ?? 0)).filter((f) => f.vigor > 0);
   if (!heroes.length) {
-    useGame.setState({ phase: "gameover", failReason: "wipe", joke: JOKES[s.region] });
+    useGame.setState({ phase: "gameover", toast: null, floats: [], failReason: "wipe", joke: JOKES[s.region] });
     return;
   }
   const foes = enc.foes.map((f, i) => enemyBuild(f.kind, f.level, `-${i}`));
@@ -2328,7 +2380,11 @@ function startEncounter(id: string) {
   if (foes.some((f) => f.boss || f.mini)) playSfx("Boss Entrance Stomp");
   else if (foes.some((f) => f.kind === "imp" || f.kind === "spore")) playSfx("Spore Imp Giggle", "ui");
   else playSfx("Sword Clash", "ui");
-  later(() => kickoffTurn(), 40);
+  const kickoffId = id;
+  later(() => {
+    const now = useGame.getState();
+    if (now.phase === "choose" && now.encounterId === kickoffId) kickoffTurn();
+  }, 40);
 }
 
 export function movementBlocked(): string | null {

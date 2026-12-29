@@ -8,7 +8,7 @@ import { anchors, recenterOrbit, sim } from "./sim.ts";
 import { playQteCue } from "./audio.ts";
 import { crackStage, formatTime, useGame } from "./store.ts";
 import { failedCritical } from "./assetGate.ts";
-import { heroStats, xpToNext } from "./stats.ts";
+import { heroStats, spellCost, xpToNext } from "./stats.ts";
 import type { Dose, HeroId } from "./types.ts";
 
 export function Overlay() {
@@ -481,13 +481,13 @@ function PartyDock() {
             </div>
             <div className="mt-1 flex items-center gap-1" title={`Vigor (HP) ${Math.round(vigor)}/${vmax}`}>
               <span className="w-6 font-sans text-[9px] leading-none text-vigor">HP</span>
-              <div className="bar vigor flex-1">
+              <div className="bar vigor flex-1" role="progressbar" aria-label={`${HEROES[id].short} vigor`} aria-valuemin={0} aria-valuemax={vmax} aria-valuenow={Math.round(vigor)} aria-valuetext={`${Math.round(vigor)} of ${vmax}`}>
                 <span style={{ width: `${Math.max(0, Math.min(100, (vigor / vmax) * 100))}%` }} />
               </div>
             </div>
             <div className="mt-1 flex items-center gap-1" title={`Divine (spell points) ${Math.round(div)}/${dmax}`}>
               <span className="w-6 font-sans text-[9px] leading-none text-divine">DIV</span>
-              <div className="bar divine flex-1">
+              <div className="bar divine flex-1" role="progressbar" aria-label={`${HEROES[id].short} divination`} aria-valuemin={0} aria-valuemax={dmax} aria-valuenow={Math.round(div)} aria-valuetext={`${Math.round(div)} of ${dmax}`}>
                 <span style={{ width: `${Math.max(0, Math.min(100, (div / dmax) * 100))}%` }} />
               </div>
             </div>
@@ -696,12 +696,13 @@ function Battle() {
             key={f.id}
             type="button"
             disabled={phase !== "choose" || f.vigor <= 0}
-            aria-label={f.vigor <= 0 ? `${f.name}, down` : `Target ${f.name}`}
+            aria-pressed={targetId === f.id}
+            aria-label={f.vigor <= 0 ? `${f.name}, down` : targetId === f.id ? `${f.name}, current target, vigor ${Math.round(f.vigor)} of ${f.vigorMax}` : `Target ${f.name}, vigor ${Math.round(f.vigor)} of ${f.vigorMax}`}
             onClick={() => pick(f.id)}
-            className={`pointer-events-auto min-h-11 rounded-2xl bg-ink/80 px-3 text-left ${targetId === f.id ? "leak-ring" : ""}`}
+            className={`pointer-events-auto min-h-11 rounded-2xl bg-ink/90 px-3 text-left ${targetId === f.id ? "ring-4 ring-paper outline-2 outline-offset-2 outline-ink" : "ring-1 ring-paper/40"}`}
           >
-            <span className="block font-sans text-xs text-paper">{f.name}{f.vigor <= 0 ? " · down" : ""}</span>
-            <span className="bar vigor mt-1 block w-24">
+            <span className="block font-sans text-xs text-paper">{targetId === f.id && f.vigor > 0 ? "TARGET · " : ""}{f.name}{f.vigor <= 0 ? " · down" : ""} · {Math.round(f.vigor)}/{f.vigorMax}</span>
+            <span className="bar vigor mt-1 block w-24" role="progressbar" aria-hidden="true">
               <span style={{ width: `${(f.vigor / f.vigorMax) * 100}%` }} />
             </span>
           </button>
@@ -709,8 +710,8 @@ function Battle() {
       </div>
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:left-60">
       <div className="rounded-2xl bg-ink/75 px-3 py-2">
-        {log.slice(-3).map((line, i) => (
-          <p key={i} className="font-sans text-sm text-paper/90">{line}</p>
+        {log.slice(-3).map((line, i, arr) => (
+          <p key={`${i}-${line}`} role={i === arr.length - 1 ? "status" : undefined} className="font-sans text-sm text-paper/90">{line}</p>
         ))}
       </div>
       {phase === "choose" && me?.side === "party" && !spellOpen && <Actions />}
@@ -854,12 +855,15 @@ function Spells({ hero, level, div }: { hero: HeroId; level: number; div: number
   const list = skillsFor(hero, level, false);
   return (
     <div className="pointer-events-auto grid max-h-48 grid-cols-1 gap-2 overflow-y-auto">
-      {list.map((sk, i) => (
-        <button key={sk.id} type="button" data-spell={sk.id} data-pad-focus={padFocus === i ? "true" : undefined} aria-current={padFocus === i ? "true" : undefined} disabled={div < sk.cost} className={`min-h-12 rounded-2xl bg-paper px-3 text-left text-ink disabled:opacity-40 ${padFocus === i ? "outline-2 outline-offset-2 outline-paper" : ""}`} onClick={() => cast(sk.id)}>
-          <span className="font-sans text-sm">{sk.name}</span>
-          <span className="ml-2 font-sans text-xs text-ink/70">{sk.cost} div · {sk.blurb}</span>
+      {list.map((sk, i) => {
+        const cost = spellCost(hero, level, sk.cost); // Quick Reload discount: button must match cast()
+        return (
+        <button key={sk.id} type="button" data-spell={sk.id} data-pad-focus={padFocus === i ? "true" : undefined} aria-current={padFocus === i ? "true" : undefined} disabled={div < cost} className={`min-h-12 rounded-2xl bg-paper px-3 text-left text-ink disabled:opacity-40 ${padFocus === i ? "outline-2 outline-offset-2 outline-paper" : ""}`} onClick={() => cast(sk.id)}>
+          <span className="font-sans text-sm">{i < 4 ? `${i + 1} · ` : ""}{sk.name}</span>
+          <span className="ml-2 font-sans text-xs text-ink/70">{cost} div{cost !== sk.cost ? ` (was ${sk.cost})` : ""} · {sk.blurb}</span>
         </button>
-      ))}
+        );
+      })}
       {list.length === 0 && <p className="font-sans text-sm text-muted">No spells yet.</p>}
       <button type="button" className="min-h-11 font-sans text-sm text-paper" onClick={close}>Back</button>
     </div>
@@ -1250,7 +1254,7 @@ function Victory() {
   if (!v) return null;
   return (
     <button ref={btnRef} type="button" data-victory aria-label={`Victory. ${v.foes}. Plus ${v.xp} XP each. ${v.levels.join(". ")} ${v.items.length ? `Found: ${v.items.join(", ")}.` : "No items."} Dismiss victory summary.`} className="pointer-events-auto absolute top-1/4 left-1/2 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
-      <span className="block font-sans text-xs tracking-widest text-muted uppercase">Victory</span>
+      <span role="status" className="block font-sans text-xs tracking-widest text-muted uppercase">Victory</span>
       <span className="block mt-1 font-display text-lg leading-snug text-paper">{v.foes}</span>
       <span className="block mt-2 font-sans text-sm text-paper">+{v.xp} XP each</span>
       {v.levels.map((l) => (
@@ -1269,7 +1273,7 @@ function Toast() {
   return (
     <>
       <div className="absolute top-28 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
-        {toast && <p className="rounded-full bg-ink/85 px-4 py-2 text-center font-sans text-sm text-paper">{toast}</p>}
+        {toast && <p role="status" aria-live="polite" className="rounded-full bg-ink/85 px-4 py-2 text-center font-sans text-sm text-paper">{toast}</p>}
         {floats
           .filter((f) => !f.target || !anchors[f.target])
           .map((f) => (

@@ -75,16 +75,10 @@ export function Game() {
       // with the dialogue button's own click.
       if (isNativeActivationKey(e.code) && isActivatableTarget(e.target)) return;
       if (e.code === "Space") e.preventDefault(); // stop page scroll; talk advance below
-      const digit =
-        e.code === "Digit1" || e.code === "Numpad1"
-          ? 1
-          : e.code === "Digit2" || e.code === "Numpad2"
-            ? 2
-            : e.code === "Digit3" || e.code === "Numpad3"
-              ? 3
-              : e.code === "Digit4" || e.code === "Numpad4"
-                ? 4
-                : 0;
+      // Digits 1-9: battle ring/QTE use 1-4, but spell lists run to
+      // 6+ at high level and 5-9 were dead keys there.
+      const digitMatch = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+      const digit = digitMatch ? Number(digitMatch[1]) : 0;
       // Esc: close the overwrite confirm / save screen first, else toggle pause.
       // Q = Dose and G = Regroup (0.5 s hold) in battle choose only (owner, Dec 5).
       if (e.code === "Escape") e.preventDefault();
@@ -93,7 +87,7 @@ export function Game() {
         s.advanceTalk();
         return;
       }
-      if ((s.phase === "qte" || s.phase === "fieldqte") && digit) {
+      if ((s.phase === "qte" || s.phase === "fieldqte") && digit >= 1 && digit <= 4) {
         s.answerQte(digit);
         return;
       }
