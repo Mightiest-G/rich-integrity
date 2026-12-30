@@ -11,10 +11,65 @@ import { failedCritical } from "./assetGate.ts";
 import { heroStats, spellCost, xpToNext } from "./stats.ts";
 import type { Dose, HeroId } from "./types.ts";
 
+/** Round 14 focus landmarks: Start/Continue -> explore, Success
+ *  Again/Main menu and GameOver Retry (gate closed) all dropped focus
+ *  to <body> when the clicked button unmounted or disabled itself.
+ *  Land on the first live control of wherever the player now is. */
+function focusLandmark(): boolean {
+  const phase = useGame.getState().phase;
+  const byPhase: Record<string, string[]> = {
+    title: ["[data-continue]:not([disabled])", '[data-start-dose="trial"]:not([disabled])', "[data-title-heading]", "[data-recenter]:not([disabled])"],
+    explore: ["[data-victory]", "[data-menu]", "[data-antidote-explore]", "[data-recenter]"],
+    talk: ["[data-talk]", "[data-recenter]"],
+    choose: ["[data-halt]", "[data-recenter]"],
+    enemy: ["[data-recenter]", "[data-halt]"],
+    qte: ["[data-qte-answer]", "[data-recenter]"],
+    fieldqte: ["[data-qte-answer]"],
+    pause: ["[data-autofocus]"],
+    gameover: ["[data-retry]:not([disabled])", "[data-main-menu]"],
+    success: ["[data-again]", "[data-main-menu]"],
+  };
+  for (const sel of byPhase[phase] ?? ["[data-menu]"]) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el && !el.closest("[inert]") && el.getClientRects().length > 0) {
+      el.focus();
+      return true;
+    }
+  }
+  return false;
+}
+
+/** After a banner button unmounts itself (Retry/Dismiss/stand-ins),
+ *  hand focus to the phase landmark instead of <body>. */
+function restoreFocusSoon() {
+  requestAnimationFrame(() => {
+    const cur = document.activeElement;
+    if (!cur || cur === document.body || !document.contains(cur)) focusLandmark();
+  });
+}
+
 export function Overlay() {
   const phase = useGame((s) => s.phase);
   const region = useGame((s) => s.region);
   const contrast = useGame((s) => s.contrast);
+  const assetsReady = useGame((s) => s.assetsReady);
+  const saveMenu = useGame((s) => s.saveMenu);
+  // Round 14: phase transitions and gate open/close must not strand
+  // focus on <body> (or on the title heading / game-over dialog shell
+  // once a real control is available). Only rescue lost focus; never
+  // steal a deliberate one. Save/Load owns focus while it is open.
+  useEffect(() => {
+    if (saveMenu) return;
+    const raf = requestAnimationFrame(() => {
+      const cur = document.activeElement as HTMLElement | null;
+      const lost =
+        !cur || cur === document.body || !document.contains(cur) ||
+        cur.hasAttribute("data-title-heading") ||
+        (cur.getAttribute("role") === "alertdialog" && cur.tabIndex === -1);
+      if (lost) focusLandmark();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [phase, assetsReady, saveMenu]);
   return (
     <div className={`pointer-events-none absolute inset-0 ${contrast ? "contrast" : ""}`} data-region={region}>
       {phase === "title" && <Title />}
@@ -52,9 +107,13 @@ function useModal<T extends HTMLElement>(restoreSelector?: string) {
       // it is open: Tab must not reach the buttons behind it.
       const nested = el.querySelector<HTMLElement>("[data-modal-nested]");
       const scope = nested ?? el;
-      return [...scope.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(
-        (n) => n.getClientRects().length > 0,
-      );
+      const inDialog = [...scope.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')];
+      // Round 14: the assets/audio banners sit above the modal (z-50)
+      // and their Retry/Dismiss must stay reachable — include them in
+      // the trap cycle instead of letting Tab leak behind the dialog
+      // or stranding the banner buttons outside it.
+      const inBanners = nested ? [] : [...document.querySelectorAll<HTMLElement>("[data-banner] button:not([disabled])")];
+      return [...inDialog, ...inBanners].filter((n) => n.getClientRects().length > 0 && !n.closest("[inert]"));
     };
     const first = el.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0];
     (first ?? el).focus();
@@ -67,9 +126,16 @@ function useModal<T extends HTMLElement>(restoreSelector?: string) {
       e.preventDefault();
       next.focus();
     };
-    el.addEventListener("keydown", onKey);
+    // Document-level (capture): focus on a banner button is outside
+    // the dialog element, so an el-level listener never saw its Tab.
+    // An inert dialog (Halted under Save/Load) yields to the top one.
+    const onDocKey = (e: KeyboardEvent) => {
+      if (el.closest("[inert]")) return;
+      onKey(e);
+    };
+    document.addEventListener("keydown", onDocKey, true);
     return () => {
-      el.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onDocKey, true);
       // Restore only when focus is still ours (inside the dialog or lost
       // to body); never yank it back from wherever the player moved it.
       const cur = document.activeElement;
@@ -133,7 +199,7 @@ function AssetsErrorBanner() {
     // Retry during a run re-gates the watch; say so instead of silently pausing it
     if (ready || phase === "title") return null;
     return (
-      <div role="status" className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 -translate-x-1/2 rounded-2xl bg-ink/95 px-4 py-3 leak-ring">
+      <div role="status" aria-live="polite" data-banner className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 -translate-x-1/2 rounded-2xl bg-ink/95 px-4 py-3 leak-ring">
         <p className="font-sans text-sm text-paper">Reloading required models… the watch is paused.</p>
       </div>
     );
@@ -142,6 +208,8 @@ function AssetsErrorBanner() {
   return (
     <div
       role="alert"
+      aria-live="assertive"
+      data-banner
       className="pointer-events-auto absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">
@@ -149,15 +217,15 @@ function AssetsErrorBanner() {
           ? `A required model could not load, so Start is held. Retry, or play with stand-ins. ${error}`
           : `Some models could not load, so stand-ins are shown for them. ${error}`}
       </p>
-      <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={retry}>
+      <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={() => { retry(); restoreFocusSoon(); }}>
         Retry
       </button>
       {gated ? (
-        <button type="button" className="min-h-11 shrink-0 rounded-full px-4 font-sans text-paper leak-ring" onClick={standIns}>
+        <button type="button" className="min-h-11 shrink-0 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => { standIns(); restoreFocusSoon(); }}>
           Play with stand-ins
         </button>
       ) : (
-        <button type="button" className="min-h-11 shrink-0 rounded-full px-4 font-sans text-paper leak-ring" onClick={dismiss}>
+        <button type="button" className="min-h-11 shrink-0 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => { dismiss(); restoreFocusSoon(); }}>
           Dismiss
         </button>
       )}
@@ -175,10 +243,12 @@ function AudioNoticeBanner() {
   return (
     <div
       role="status"
+      aria-live="polite"
+      data-banner
       className={`pointer-events-auto absolute ${assetsError ? "top-[calc(max(1rem,env(safe-area-inset-top))+7rem)]" : "top-[max(1rem,env(safe-area-inset-top))]"} left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring`}
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">{notice}</p>
-      <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={dismiss}>
+      <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={() => { dismiss(); restoreFocusSoon(); }}>
         Dismiss
       </button>
     </div>
@@ -224,6 +294,8 @@ function Title() {
   const sfxMuted = useGame((s) => s.sfxMuted);
   const toggleMusicMute = useGame((s) => s.toggleMusicMute);
   const toggleSfxMute = useGame((s) => s.toggleSfxMute);
+  const contrastOn = useGame((s) => s.contrast);
+  const toggleContrast = useGame((s) => s.toggleContrast);
   const [offline, setOffline] = useState(() => typeof navigator !== "undefined" && !navigator.onLine);
   // Start writes a fresh autosave checkpoint; with a save present that
   // silently replaced the run Continue would load. Confirm first.
@@ -253,7 +325,11 @@ function Title() {
         // Nested trap: while the confirm is open Tab cycles its two
         // buttons only, never the title buttons behind it.
         const panel = document.querySelector<HTMLElement>("[data-start-confirm]");
-        const list = panel ? [...panel.querySelectorAll<HTMLElement>("button:not([disabled])")] : [];
+        // Banner Retry/Dismiss stay in the cycle (round 14), title
+        // buttons behind the confirm do not.
+        const list = panel
+          ? [...panel.querySelectorAll<HTMLElement>("button:not([disabled])"), ...document.querySelectorAll<HTMLElement>("[data-banner] button:not([disabled])")]
+          : [];
         if (!list.length) return;
         const i = list.indexOf(document.activeElement as HTMLElement);
         e.preventDefault();
@@ -299,7 +375,7 @@ function Title() {
           the title on short/narrow screens with no way to scroll to it. */}
       <div className="m-auto w-full min-w-0">
       <p className="font-sans text-xs tracking-[0.28em] text-muted uppercase">Selena's watch</p>
-      <h1 className="mt-2 max-w-full font-display text-[clamp(2.25rem,11vw,3rem)] leading-none break-words text-paper md:max-w-xl md:text-7xl">
+      <h1 data-title-heading tabIndex={-1} className="mt-2 max-w-full font-display text-[clamp(2.25rem,11vw,3rem)] leading-none break-words text-paper outline-none md:max-w-xl md:text-7xl">
         Rich <span className="leak-text">Integrity</span>
       </h1>
       <p className="mt-4 max-w-md font-sans text-base leading-relaxed text-paper/90">
@@ -328,7 +404,7 @@ function Title() {
           className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleQteExtended}
         >
-          {qteExtended ? "Longer reaction time on" : "Longer reaction time"}
+          Longer reaction time
         </button>
         <button
           type="button"
@@ -337,7 +413,7 @@ function Title() {
           className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleMusicMute}
         >
-          {musicMuted ? "Music off" : "Music on"}
+          Music
         </button>
         <button
           type="button"
@@ -346,7 +422,16 @@ function Title() {
           className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleSfxMute}
         >
-          {sfxMuted ? "Sound effects off" : "Sound effects on"}
+          Sound effects
+        </button>
+        <button
+          type="button"
+          aria-pressed={contrastOn}
+          disabled={!!confirmDose}
+          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
+          onClick={toggleContrast}
+        >
+          Contrast
         </button>
       </div>
       {confirmDose && (
@@ -598,6 +683,7 @@ function ExploreControls({ hint }: { hint: string | null }) {
       </div>
       <button
         type="button"
+        data-recenter
         aria-label="Recenter camera"
         aria-keyshortcuts="r"
         title="Recenter camera (R)"
@@ -623,7 +709,14 @@ function moveStick(e: ReactPointerEvent<HTMLDivElement>) {
 function LookStick({ className, recenter = false, recenterClassName = "", recenterDisabled = false }: { className: string; recenter?: boolean; recenterClassName?: string; recenterDisabled?: boolean }) {
   const [p, setP] = useState({ x: 0, y: 0 });
   useEffect(() => {
+    const release = () => {
+      look.x = 0;
+      look.y = 0;
+      setP({ x: 0, y: 0 });
+    };
+    window.addEventListener("blur", release);
     return () => {
+      window.removeEventListener("blur", release);
       look.x = 0;
       look.y = 0;
     };
@@ -666,7 +759,10 @@ function LookStick({ className, recenter = false, recenterClassName = "", recent
       {recenter && (
         <button
           type="button"
+          data-recenter
           aria-label="Recenter camera"
+          aria-keyshortcuts="r"
+          title="Recenter camera (R)"
           disabled={recenterDisabled}
           className={`pointer-events-auto grid size-11 min-h-11 min-w-11 shrink-0 place-items-center rounded-full bg-ink/80 text-paper leak-ring disabled:opacity-40 ${recenterClassName}`}
           onClick={recenterOrbit}
@@ -1076,10 +1172,10 @@ function PauseMenu() {
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
           <button type="button" data-antidote className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={antidote}>Use antidote ({items.antidote})</button>
           <button type="button" data-pause-save className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
-          <button type="button" aria-pressed={hi} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>{hi ? "Contrast on" : "Contrast"}</button>
-          <button type="button" aria-pressed={!musicMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>{musicMuted ? "Music off" : "Music on"}</button>
-          <button type="button" aria-pressed={!sfxMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleSfxMute}>{sfxMuted ? "Sound effects off" : "Sound effects on"}</button>
-          <button type="button" aria-pressed={qteExtended} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleQteExtended}>{qteExtended ? "Longer reaction time on" : "Longer reaction time"}</button>
+          <button type="button" aria-pressed={hi} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>Contrast</button>
+          <button type="button" aria-pressed={!musicMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>Music</button>
+          <button type="button" aria-pressed={!sfxMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleSfxMute}>Sound effects</button>
+          <button type="button" aria-pressed={qteExtended} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleQteExtended}>Longer reaction time</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-danger" onClick={title}>Title</button>
         </div>
       </div>
@@ -1238,6 +1334,14 @@ function GameOver() {
     return () => window.clearInterval(id);
   }, [joke]);
   const modalRef = useModal<HTMLDivElement>();
+  // Round 14: buttons appear after the typewriter, and Retry disables
+  // itself when the asset gate closes — both stranded focus on <body>
+  // or the dialog shell. Land on Retry (or Main menu while gated).
+  useEffect(() => {
+    if (!done) return;
+    const cur = document.activeElement;
+    if (!cur || cur === document.body || cur === modalRef.current) focusLandmark();
+  }, [done, assetsReady, modalRef]);
   return (
     <div ref={modalRef} role="alertdialog" aria-modal="true" aria-label="Game over" tabIndex={-1} className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/88 p-5" data-region={region}>
       <div className="w-full max-w-lg text-center">
@@ -1253,8 +1357,8 @@ function GameOver() {
         {done && reason === "wipe" && <p className="mt-1 font-sans text-sm text-muted">The party is down. {JOKES[region] ? "" : ""}</p>}
         {done && (
           <div className="mt-6 flex justify-center gap-3">
-            <button type="button" autoFocus disabled={!assetsReady} className="min-h-12 rounded-full bg-good px-5 font-sans text-ink disabled:opacity-40" onClick={retry}>Retry</button>
-            <button type="button" className="min-h-12 rounded-full bg-danger px-5 font-sans text-paper" onClick={title}>Main menu</button>
+            <button type="button" data-retry autoFocus disabled={!assetsReady} className="min-h-12 rounded-full bg-good px-5 font-sans text-ink disabled:opacity-40" onClick={retry}>Retry</button>
+            <button type="button" data-main-menu className="min-h-12 rounded-full bg-danger px-5 font-sans text-paper" onClick={title}>Main menu</button>
           </div>
         )}
       </div>
@@ -1274,8 +1378,8 @@ function Success() {
         <h2 className="mt-2 font-display text-4xl text-paper">Dad, I got the medicine!</h2>
         <p className="mt-3 font-sans text-base text-paper/90">Walter's breath catches, then deepens. The cracked pill holds.</p>
         <div className="mt-6 flex justify-center gap-3">
-          <button type="button" data-autofocus className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink" onClick={() => again(dose)}>Again</button>
-          <button type="button" className="min-h-12 rounded-full px-5 font-sans text-paper leak-ring" onClick={title}>Main menu</button>
+          <button type="button" data-autofocus data-again className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink" onClick={() => again(dose)}>Again</button>
+          <button type="button" data-main-menu className="min-h-12 rounded-full px-5 font-sans text-paper leak-ring" onClick={title}>Main menu</button>
         </div>
       </div>
     </div>

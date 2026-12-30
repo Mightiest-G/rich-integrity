@@ -323,8 +323,8 @@ test("mute: music and effects toggle separately and persist", () => {
   // QTE cue rides the effects channel; both toggles are labelled buttons.
   assert.match(code("audio.ts"), /playQteCue[\s\S]*?if \(!ctx \|\| sfxMuted\) return;/);
   const ui = code("ui.tsx");
-  assert.match(ui, /Music off/);
-  assert.match(ui, /Sound effects off/);
+  assert.match(ui, />Music</); // round 14 stable toggle label
+  assert.match(ui, /Sound effects/); // round 14 stable toggle label
   assert.ok((ui.match(/aria-pressed=\{!(music|sfx)Muted\}/g) ?? []).length >= 4, "title + pause toggles, pressed = on (round 13)");
   // restore for later tests
   useGame.getState().toggleSfxMute();

@@ -1,6 +1,6 @@
 import { useAnimations, useGLTF } from "@react-three/drei";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Component, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as THREE from "three";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
@@ -86,6 +86,15 @@ function meshoptOnWindow(): MeshoptDecoderApi | null {
 }
 
 let meshoptLoad: Promise<MeshoptDecoderApi> | null = null;
+// Round 14: a decoder script that lands AFTER the watchdog rejected (or
+// after the gate's stall banner) used to be invisible — the gate stayed
+// failed and every GLB that had thrown without a decoder stayed a
+// stand-in until manual Retry. Landing now notifies subscribers so the
+// gate can auto-recover (clear poisoned GLB cache, remount children).
+const decoderListeners = new Set<() => void>();
+function notifyDecoderLanded() {
+  for (const cb of [...decoderListeners]) cb();
+}
 function loadMeshoptDecoder(): Promise<MeshoptDecoderApi> {
   if (typeof window === "undefined") return Promise.reject(new Error("meshopt decoder needs a window"));
   const have = meshoptOnWindow();
@@ -101,14 +110,18 @@ function loadMeshoptDecoder(): Promise<MeshoptDecoderApi> {
       // re-awaited the same hang. Time out, drop the script, and let
       // the catch below clear the cache so Retry truly refetches.
       const watchdog = window.setTimeout(() => {
-        s.remove();
+        // Keep the script element: removing it can cancel the download,
+        // and a late landing must still be able to auto-recover the
+        // gate (round 14) instead of failing permanently till Retry.
         reject(new Error("meshopt decoder download stalled"));
       }, 15_000);
       s.onload = () => {
         window.clearTimeout(watchdog);
         const d = meshoptOnWindow();
-        if (d) resolve(d);
-        else reject(new Error("MeshoptDecoder missing after meshopt_decoder.js"));
+        if (d) {
+          resolve(d);
+          notifyDecoderLanded();
+        } else reject(new Error("MeshoptDecoder missing after meshopt_decoder.js"));
       };
       s.onerror = () => {
         window.clearTimeout(watchdog);
@@ -233,16 +246,46 @@ class AssetBoundary extends Component<
 function DecoderGate({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  // Bumped on auto-recovery so latched AssetBoundaries remount and the
+  // GLBs load again now that a decoder exists.
+  const [epoch, setEpoch] = useState(0);
   const retry = useGame((st) => st.assetsRetry);
+  const degraded = useGame((st) => st.assetsGate.degraded);
   useEffect(() => {
     let live = true;
+    let troubled = false; // stall banner or hard failure shown this generation
+    let recovered = false;
+    const recover = () => {
+      if (!live || (recovered && !troubled)) return;
+      recovered = true;
+      const st = useGame.getState();
+      st.reportCriticalLoaded("decoder", retry);
+      if (troubled || retry > 0) {
+        // Drop cached GLB errors (party, foes, kits, NPCs) so the
+        // remounted loaders fetch again with the decoder installed,
+        // and clear the stale stall/failure banner. Anything that
+        // still fails re-reports itself through its boundary.
+        for (const url of [...PARTY_GLB, ESMERALDA_URL, WALTER_URL, ...Object.values(KIT), ...Object.values(FOE_URL)]) {
+          useGLTF.clear(modelUrl(url));
+        }
+        if (st.assetsError?.includes("model decoder")) st.setAssetsError(null);
+        setEpoch((e) => e + 1);
+      }
+      troubled = false;
+      setFailed(false);
+      setReady(true);
+    };
+    decoderListeners.add(recover);
     // First-load gating (round 12): a stalled decoder script neither
     // loads nor errors, so Start stayed disabled forever with no
-    // Retry/stand-ins. Surface it as a failure after 20 s; if it lands
-    // late, the success path below still reports it loaded.
+    // Retry/stand-ins. Surface it as a failure after 20 s. Round 14:
+    // a stall alone no longer renders the children — GLBs thrown
+    // without a decoder latched into stand-ins permanently. Children
+    // render on ready, on hard failure, or when the player explicitly
+    // chooses stand-ins; a late landing auto-recovers via recover().
     const stall = window.setTimeout(() => {
       if (!live) return;
-      setFailed(true);
+      troubled = true;
       const st = useGame.getState();
       st.setAssetsError("(model decoder stalled)");
       st.reportCriticalFailed("decoder", retry);
@@ -250,24 +293,23 @@ function DecoderGate({ children }: { children: ReactNode }) {
     loadMeshoptDecoder().then(
       () => {
         window.clearTimeout(stall);
-        if (!live) return;
-        useGame.getState().reportCriticalLoaded("decoder", retry);
-        setFailed(false);
-        setReady(true);
-        // On a retry after failure, drop cached GLB errors so the remounted
-        // loaders fetch again now that the decoder exists.
-        if (retry > 0) {
-          for (const url of PARTY_GLB) useGLTF.clear(modelUrl(url));
-          useGame.getState().setAssetsError(null);
-        }
+        recover();
       },
       (err) => {
         window.clearTimeout(stall);
         console.error(err);
         if (!live) return;
+        // A decoder that already landed (late script from a previous
+        // attempt) beats this rejection: recover instead of failing.
+        if (meshoptOnWindow()) {
+          recover();
+          return;
+        }
         // Surface it (overlay banner + Retry / stand-ins) and render the
         // fallback world instead of a permanently blank scene. The gate
         // stays closed: a dead decoder must not ungate Start/timer.
+        // If the script still lands later, recover() remounts children.
+        troubled = true;
         setFailed(true);
         const st = useGame.getState();
         st.setAssetsError("(model decoder)");
@@ -276,11 +318,12 @@ function DecoderGate({ children }: { children: ReactNode }) {
     );
     return () => {
       live = false;
+      decoderListeners.delete(recover);
       window.clearTimeout(stall);
     };
   }, [retry]);
-  if (!ready && !failed) return null;
-  return <>{children}</>;
+  if (!ready && !failed && !degraded) return null;
+  return <Fragment key={epoch}>{children}</Fragment>;
 }
 
 function BootLoaders() {
@@ -4615,7 +4658,7 @@ function useOrbitInput() {
     };
     const key = (e: KeyboardEvent) => {
       const p = useGame.getState().phase;
-      if (e.code === "KeyR" && !e.repeat && (p === "explore" || p === "talk" || p === "title")) recenterOrbit();
+      if (e.code === "KeyR" && !e.repeat && (p === "explore" || p === "talk" || p === "title" || p === "choose" || p === "enemy" || p === "qte" || p === "fieldqte")) recenterOrbit();
     };
     window.addEventListener("pointerdown", down);
     window.addEventListener("pointermove", move, { passive: false });

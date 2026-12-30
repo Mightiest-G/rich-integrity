@@ -15,7 +15,8 @@ const audio = readFileSync(G("audio.ts"), "utf8");
 
 test("meshopt decoder watchdog: stall rejects, script dropped, Retry refetches", () => {
   assert.match(scene, /meshopt decoder download stalled/);
-  assert.match(scene, /const watchdog = window\.setTimeout\(\(\) => \{\s+s\.remove\(\);/);
+  // round 14: watchdog keeps the script so a late landing auto-recovers
+  assert.match(scene, /const watchdog = window\.setTimeout\(\(\) => \{/);
   assert.match(scene, /\}, 15_000\);/);
   // rejected load clears the cached promise (existing) so Retry refetches
   assert.match(scene, /meshoptLoad\.catch\(\(\) => \{\s+meshoptLoad = null;/);

@@ -20,7 +20,7 @@ export function bindPad(get: () => ControlTarget): () => void {
     for (let i = 0; i < now.length; i++) {
       if (now[i] && !prev[i]) {
         const s = get();
-        if (i === PAD.R3 && (s.phase === "explore" || s.phase === "talk" || s.phase === "title")) recenterOrbit();
+        if (i === PAD.R3 && (s.phase === "explore" || s.phase === "talk" || s.phase === "title" || s.phase === "choose" || s.phase === "enemy" || s.phase === "qte" || s.phase === "fieldqte")) recenterOrbit();
         else padDown(i, s);
       } else if (!now[i] && prev[i]) padUp(i, get());
     }

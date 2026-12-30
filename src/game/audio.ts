@@ -374,7 +374,7 @@ export function unlockAudio() {
     sfxGain.gain.value = sfxMuted ? 1e-4 : 0.62;
     sfxGain.connect(ctx.destination);
   }
-  if (ctx.state === "suspended" && !hiddenSuspended) void ctx.resume();
+  if (ctx.state === "suspended" && !hiddenSuspended) void ctx.resume().catch(() => {});
   if (!musicMuted) applyBed(desiredBed);
 }
 
@@ -497,7 +497,7 @@ export function playQteCue(digit: number) {
   g.gain.setValueAtTime(0.09, now);
   g.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
   o.connect(g);
-  g.connect(ctx.destination);
+  g.connect(sfxGain ?? ctx.destination);
   o.start(now);
   o.stop(now + 0.24);
 }
@@ -524,7 +524,7 @@ function blip(kind: BlipKind) {
   g.gain.setValueAtTime(0.05, now);
   g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
   o.connect(g);
-  g.connect(ctx.destination);
+  g.connect(sfxGain ?? ctx.destination);
   o.start(now);
   o.stop(now + dur + 0.02);
 }
