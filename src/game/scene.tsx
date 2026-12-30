@@ -96,12 +96,24 @@ function loadMeshoptDecoder(): Promise<MeshoptDecoderApi> {
       s.src = MESHOPT_SRC;
       s.async = true;
       s.crossOrigin = "anonymous";
+      // Round 13 decoder watchdog: a stalled script neither loads nor
+      // errors, and the pending promise was cached forever, so Retry
+      // re-awaited the same hang. Time out, drop the script, and let
+      // the catch below clear the cache so Retry truly refetches.
+      const watchdog = window.setTimeout(() => {
+        s.remove();
+        reject(new Error("meshopt decoder download stalled"));
+      }, 15_000);
       s.onload = () => {
+        window.clearTimeout(watchdog);
         const d = meshoptOnWindow();
         if (d) resolve(d);
         else reject(new Error("MeshoptDecoder missing after meshopt_decoder.js"));
       };
-      s.onerror = () => reject(new Error(`failed to load ${MESHOPT_SRC}`));
+      s.onerror = () => {
+        window.clearTimeout(watchdog);
+        reject(new Error(`failed to load ${MESHOPT_SRC}`));
+      };
       document.head.appendChild(s);
     });
     // A rejected load must not be cached forever: clearing it lets the

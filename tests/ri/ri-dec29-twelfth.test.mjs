@@ -27,7 +27,7 @@ test("useModal restore: explicit target, inert/disabled/hidden rejected, landmar
   for (const sel of ["[data-menu]", "[data-halt]", "[data-qte-answer]", "[data-continue]:not([disabled])"]) {
     assert.ok(ui.includes(`document.querySelector<HTMLElement>("${sel}")`), sel);
   }
-  assert.match(ui, /candidates\.find\(usable\)\?\.focus\(\)/);
+  assert.match(ui, /const target = candidates\.find\(usable\);/);
 });
 
 test("Save/Resume/Title focus targets are wired", () => {

@@ -84,16 +84,32 @@ function useModal<T extends HTMLElement>(restoreSelector?: string) {
       const usable = (n: HTMLElement | null | undefined): n is HTMLElement =>
         !!n && n !== document.body && document.contains(n) && !n.closest("[inert]") &&
         !(n as HTMLButtonElement).disabled && n.getClientRects().length > 0;
-      const candidates = [
-        restoreSelector ? document.querySelector<HTMLElement>(restoreSelector) : null,
-        prev,
-        document.querySelector<HTMLElement>("[data-menu]"),
-        document.querySelector<HTMLElement>("[data-halt]"),
-        document.querySelector<HTMLElement>("[data-qte-answer]"),
-        document.querySelector<HTMLElement>("[data-continue]:not([disabled])"),
-        document.querySelector<HTMLElement>('[data-start-dose="trial"]:not([disabled])'),
-      ];
-      candidates.find(usable)?.focus();
+      const restore = () => {
+        const candidates = [
+          restoreSelector ? document.querySelector<HTMLElement>(restoreSelector) : null,
+          prev,
+          document.querySelector<HTMLElement>("[data-menu]"),
+          document.querySelector<HTMLElement>("[data-halt]"),
+          document.querySelector<HTMLElement>("[data-qte-answer]"),
+          document.querySelector<HTMLElement>("[data-talk]"),
+          document.querySelector<HTMLElement>("[data-antidote-explore]"),
+          document.querySelector<HTMLElement>("[data-continue]:not([disabled])"),
+          document.querySelector<HTMLElement>('[data-start-dose="trial"]:not([disabled])'),
+        ];
+        const target = candidates.find(usable);
+        target?.focus();
+        return !!target;
+      };
+      // Round 13: Save->Back / Resume / Title restore raced the commit
+      // that un-inerts (Halted) or mounts (Title/explore) the target —
+      // at cleanup it was still inert/absent, so focus fell to <body>.
+      // Retry once on the next frame, only if focus is still lost.
+      if (!restore()) {
+        requestAnimationFrame(() => {
+          const cur = document.activeElement;
+          if (cur === document.body || !cur || !document.contains(cur)) restore();
+        });
+      }
     };
     // restoreSelector is fixed per modal mount (SaveLoad's origin).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -316,7 +332,7 @@ function Title() {
         </button>
         <button
           type="button"
-          aria-pressed={musicMuted}
+          aria-pressed={!musicMuted}
           disabled={!!confirmDose}
           className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleMusicMute}
@@ -325,7 +341,7 @@ function Title() {
         </button>
         <button
           type="button"
-          aria-pressed={sfxMuted}
+          aria-pressed={!sfxMuted}
           disabled={!!confirmDose}
           className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleSfxMute}
@@ -382,7 +398,7 @@ function Title() {
       <SoundHint />
       <p className="mt-2 max-w-md font-sans text-xs text-muted">Drag anywhere, or hold Look, to orbit the party all the way around.</p>
       </div>
-      <LookStick recenter recenterClassName="scale-[1.333] md:scale-100" className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right scale-75 md:scale-100" />
+      <LookStick recenter recenterDisabled={!!confirmDose} className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right" />
     </div>
   );
 }
@@ -604,7 +620,7 @@ function moveStick(e: ReactPointerEvent<HTMLDivElement>) {
   return { x: joy.x, y: joy.y };
 }
 
-function LookStick({ className, recenter = false, recenterClassName = "" }: { className: string; recenter?: boolean; recenterClassName?: string }) {
+function LookStick({ className, recenter = false, recenterClassName = "", recenterDisabled = false }: { className: string; recenter?: boolean; recenterClassName?: string; recenterDisabled?: boolean }) {
   const [p, setP] = useState({ x: 0, y: 0 });
   useEffect(() => {
     return () => {
@@ -651,7 +667,8 @@ function LookStick({ className, recenter = false, recenterClassName = "" }: { cl
         <button
           type="button"
           aria-label="Recenter camera"
-          className={`pointer-events-auto grid size-11 shrink-0 place-items-center rounded-full bg-ink/80 text-paper leak-ring ${recenterClassName}`}
+          disabled={recenterDisabled}
+          className={`pointer-events-auto grid size-11 min-h-11 min-w-11 shrink-0 place-items-center rounded-full bg-ink/80 text-paper leak-ring disabled:opacity-40 ${recenterClassName}`}
           onClick={recenterOrbit}
         >
           <RotateCcw className="size-4" />
@@ -1059,9 +1076,9 @@ function PauseMenu() {
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
           <button type="button" data-antidote className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={antidote}>Use antidote ({items.antidote})</button>
           <button type="button" data-pause-save className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
-          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>{hi ? "Contrast on" : "Contrast"}</button>
-          <button type="button" aria-pressed={musicMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>{musicMuted ? "Music off" : "Music on"}</button>
-          <button type="button" aria-pressed={sfxMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleSfxMute}>{sfxMuted ? "Sound effects off" : "Sound effects on"}</button>
+          <button type="button" aria-pressed={hi} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>{hi ? "Contrast on" : "Contrast"}</button>
+          <button type="button" aria-pressed={!musicMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>{musicMuted ? "Music off" : "Music on"}</button>
+          <button type="button" aria-pressed={!sfxMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleSfxMute}>{sfxMuted ? "Sound effects off" : "Sound effects on"}</button>
           <button type="button" aria-pressed={qteExtended} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleQteExtended}>{qteExtended ? "Longer reaction time on" : "Longer reaction time"}</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-danger" onClick={title}>Title</button>
         </div>

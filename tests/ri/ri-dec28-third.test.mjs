@@ -293,7 +293,7 @@ test("audio: a failed sound file announces backup tones once, dismissibly", () =
   useGame.getState().dismissAudioNotice();
   assert.equal(useGame.getState().audioNotice, null);
   // the real failure path reports, it is not a test-only hook
-  assert.match(code("audio.ts"), /\.catch\(\(\) => \{\s*noteAudioFallback\(url\);/);
+  assert.match(code("audio.ts"), /noteAudioFallback\(url\);/);
   assert.match(code("ui.tsx"), /AudioNoticeBanner/);
 });
 
@@ -325,7 +325,7 @@ test("mute: music and effects toggle separately and persist", () => {
   const ui = code("ui.tsx");
   assert.match(ui, /Music off/);
   assert.match(ui, /Sound effects off/);
-  assert.ok((ui.match(/aria-pressed=\{(music|sfx)Muted\}/g) ?? []).length >= 4, "title + pause toggles");
+  assert.ok((ui.match(/aria-pressed=\{!(music|sfx)Muted\}/g) ?? []).length >= 4, "title + pause toggles, pressed = on (round 13)");
   // restore for later tests
   useGame.getState().toggleSfxMute();
 });

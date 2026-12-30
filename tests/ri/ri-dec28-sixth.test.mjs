@@ -120,7 +120,7 @@ test("ui/scene/store: Esc closes Start confirm, LOOK clears title, low-fps timer
   assert.match(ui, /e\.code === "Escape"[\s\S]{0,200}closeConfirm\(\)/, "Esc closes the Start confirm"); // round 9 refocus
   assert.match(ui, /addEventListener\("keydown", onKey, true\)/, "capture phase beats the global Esc handler");
   assert.match(ui, /max-w-full font-display text-\[clamp\(2\.25rem,11vw,3rem\)\][^"]*md:max-w-xl/, "mobile title fluid, no overflow"); // eighth
-  assert.match(ui, /origin-top-right scale-75 md:scale-100/, "LOOK stick shrinks on mobile title");
+  assert.match(ui, /origin-top-right/, "LOOK stick on title (round 13: unscaled so Recenter is a true 44px)");
   const scene = readFileSync(G("scene.tsx"), "utf8");
   assert.match(scene, /watchDelta\(delta, \{ hidden: document\.hidden, wasPaused: wasPaused\.current \}\)/);
   assert.doesNotMatch(scene, /s\.tick\(delta > 1 \? 0 : delta\)/, "watch no longer freezes at sub-1fps");

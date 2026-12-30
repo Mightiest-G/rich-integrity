@@ -65,11 +65,11 @@ test("offline copy makes no saved-shell claim", () => {
   assert.doesNotMatch(ui, /saved game shell is running/);
 });
 
-test("Recenter target is 44px even under title scale-75; capture guarded", () => {
+test("Recenter target is a true 44px on title; capture guarded", () => {
   assert.doesNotMatch(ui, /grid size-9 place-items-center rounded-full bg-ink\/80/);
-  assert.match(ui, /grid size-11 shrink-0 place-items-center rounded-full bg-ink\/80/);
-  // 44 * 1.333 * 0.75 = 44 effective on the scaled title stick.
-  assert.match(ui, /recenterClassName="scale-\[1\.333\] md:scale-100"/);
+  assert.match(ui, /grid size-11 min-h-11 min-w-11 shrink-0 place-items-center rounded-full bg-ink\/80/);
+  // Round 13: no scale shrink on the title stick, so size-11 is 44px.
+  assert.doesNotMatch(ui, /scale-\[1\.333\]/);
   assert.equal((ui.match(/try \{ .*setPointerCapture\(e\.pointerId\); \} catch/g) || []).length, 2);
   assert.equal((ui.match(/onLostPointerCapture=/g) || []).length, 2);
 });

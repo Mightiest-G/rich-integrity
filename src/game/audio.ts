@@ -144,6 +144,36 @@ function evictReady(keepUrl: string) {
   }
 }
 
+// Round 13 decoder watchdog: a stalled fetch or decodeAudioData used
+// to pin the pending job forever — music/SFX silently never arrived
+// and no fallback was announced. Bound both, retry once, then fall
+// back (noteAudioFallback) so synth backup tones take over audibly.
+function withTimeout<T>(job: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    job,
+    new Promise<T>((_resolve, reject) => {
+      window.setTimeout(() => reject(new Error(`${label} stalled`)), ms);
+    }),
+  ]);
+}
+
+function fetchAndDecode(url: string): Promise<AudioBuffer | null> {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const abortTimer = ctrl ? window.setTimeout(() => ctrl.abort(), 15_000) : 0;
+  return fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
+    .then((res) => {
+      if (!res.ok) throw new Error(String(res.status));
+      return withTimeout(res.arrayBuffer(), 15_000, "audio download");
+    })
+    .then((raw) => {
+      if (!ctx) return null;
+      return withTimeout(ctx.decodeAudioData(raw.slice(0)), 10_000, "audio decode");
+    })
+    .finally(() => {
+      if (abortTimer) window.clearTimeout(abortTimer);
+    });
+}
+
 function loadBuffer(url: string): Promise<AudioBuffer | null> {
   const hit = ready.get(url);
   if (hit) {
@@ -153,15 +183,14 @@ function loadBuffer(url: string): Promise<AudioBuffer | null> {
   }
   let job = pending.get(url);
   if (!job) {
-    job = fetch(url)
-      .then((res) => {
-        if (!res.ok) throw new Error(String(res.status));
-        return res.arrayBuffer();
-      })
-      .then((raw) => {
-        if (!ctx) return null;
-        return ctx.decodeAudioData(raw.slice(0));
-      })
+    job = fetchAndDecode(url)
+      .catch(() =>
+        // one retry: a transient stall must not silence the track for
+        // the session; a second failure falls through to the fallback
+        new Promise<AudioBuffer | null>((resolve) => {
+          window.setTimeout(() => resolve(fetchAndDecode(url)), 500);
+        }),
+      )
       .then((buf) => {
         if (!buf) return null;
         ready.set(url, buf);
