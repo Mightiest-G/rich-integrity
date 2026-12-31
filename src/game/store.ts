@@ -1092,7 +1092,19 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       set({ assetsGate: gate, assetsReady: assetGateOpen(gate) });
     },
     setAssetsError: (msg) => {
-      if (get().assetsError !== msg) set({ assetsError: msg });
+      // Round 15: failures used to overwrite each other — the banner
+      // named only the last model, and dismissing it hid the rest.
+      // Accumulate distinct "(label)" parts (capped); null clears all.
+      const cur = get().assetsError;
+      if (msg === null) {
+        if (cur !== null) set({ assetsError: null });
+        return;
+      }
+      if (!cur) { set({ assetsError: msg }); return; }
+      if (cur.includes(msg)) return;
+      const parts = cur.match(/\([^)]*\)/g) ?? [cur];
+      if (parts.length >= 4) return;
+      set({ assetsError: [...parts, msg].join(" ") });
     },
     retryAssets: () => {
       click();

@@ -160,11 +160,21 @@ export function parseSaveDetailed(raw: string | null): ParsedSave {
       party[id] = {
         level,
         xp: clamp(`${id} experience`, h.xp, 0, XP_MAX, true),
-        vigor: clamp(`${id} vigor`, h.vigor, 0, stats.vigorMax),
-        div: clamp(`${id} divination`, h.div, 0, stats.divMax),
+        vigor: clamp(`${id} vigor`, h.vigor, 0, stats.vigorMax, true),
+        div: clamp(`${id} divination`, h.div, 0, stats.divMax, true),
         // Optional (older saves have none): poison carried out of battle,
         // omitted at zero so old saves round-trip field-for-field.
-        ...(finite(h.poison) && h.poison > 0 ? { poison: clamp(`${id} poison`, h.poison, 0, 99, true) } : {}),
+        // Round 15: a present-but-invalid poison is reported, and a
+        // fractional poison flooring to 0 is omitted like a real 0.
+        ...(() => {
+          if (h.poison === undefined) return {};
+          if (!finite(h.poison) || h.poison < 0) {
+            issues.push(`${id} poison was unreadable`);
+            return {};
+          }
+          const p = clamp(`${id} poison`, h.poison, 0, 99, true);
+          return p > 0 ? { poison: p } : {};
+        })(),
       };
     }
     let dose: Dose = "trial";
@@ -178,7 +188,7 @@ export function parseSaveDetailed(raw: string | null): ParsedSave {
       if (!finite(v)) { issues.push(`${label} was unreadable`); return 0; }
       return clamp(label, v, 0, ITEM_MAX, true);
     };
-    if (d.items !== undefined && (typeof d.items !== "object" || d.items === null)) {
+    if (d.items !== undefined && (typeof d.items !== "object" || d.items === null || Array.isArray(d.items))) {
       issues.push("save items were unreadable");
     }
     const strings = (label: string, v: unknown, keep: (s: string) => boolean): string[] => {
@@ -198,6 +208,11 @@ export function parseSaveDetailed(raw: string | null): ParsedSave {
       return out;
     };
     const b = BOUNDS[d.region];
+    // Round 15: present-but-invalid position/facing is reported, not
+    // silently teleported to the default spawn.
+    if (d.x !== undefined && !finite(d.x)) issues.push("position x was unreadable");
+    if (d.z !== undefined && !finite(d.z)) issues.push("position z was unreadable");
+    if (d.yaw !== undefined && !finite(d.yaw)) issues.push("facing was unreadable");
     const x = finite(d.x) ? clamp("position x", d.x, b.minX, b.maxX) : 0;
     const z = finite(d.z) ? clamp("position z", d.z, b.minZ, b.maxZ) : 11;
     let yaw = 0;
@@ -215,7 +230,13 @@ export function parseSaveDetailed(raw: string | null): ParsedSave {
       items: { potion: item("potions", d.items?.potion), antidote: item("antidotes", d.items?.antidote) },
       flags,
       defeated: strings("defeated encounter", d.defeated, (s) => DEFEATED_IDS.has(s)),
-      marks: strings("mark", d.marks, (s) => /^[\w \u2019'-]{1,40}$/.test(s.trim())).slice(0, 50),
+      marks: (() => {
+        // Round 15: duplicate marks double-counted fish catches; dedupe
+        // like defeated, and report (not silently apply) the 50 cap.
+        const kept = [...new Set(strings("mark", d.marks, (s) => /^[\w \u2019'-]{1,40}$/.test(s.trim())))];
+        if (kept.length > 50) issues.push("too many marks, extras dropped");
+        return kept.slice(0, 50);
+      })(),
       remainingMs,
       durationMs,
       dose,

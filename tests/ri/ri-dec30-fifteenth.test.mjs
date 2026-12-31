@@ -1,0 +1,56 @@
+// Rich Integrity Dec 30 fifteenth round: decoder stall holds children
+// (watchdog path too), banner accumulation/offset/inert behind nested
+// confirm, R + game-key modifier guards, QTE same-digit re-announce,
+// save parser reporting, Save confirmation inside the dialog.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const G = (f) => path.join(ROOT, "src/game", f);
+const ui = readFileSync(G("ui.tsx"), "utf8");
+const scene = readFileSync(G("scene.tsx"), "utf8");
+const store = readFileSync(G("store.ts"), "utf8");
+const game = readFileSync(G("Game.tsx"), "utf8");
+const saves = readFileSync(G("saves.ts"), "utf8");
+
+test("decoder watchdog stall holds children; hard error renders fallback", () => {
+  assert.match(scene, /stallErr\.stalled = true;/);
+  assert.match(scene, /if \(!\(err as \{ stalled\?: boolean \} \| null\)\?\.stalled\) setFailed\(true\);/);
+  assert.match(scene, /if \(!ready && !failed && !degraded\) return null;/);
+  assert.match(scene, /includes\("download stalled"\)/);
+});
+
+test("banners accumulate, offset below reloading banner, inert behind confirm", () => {
+  assert.match(store, /Accumulate distinct/);
+  assert.match(store, /parts\.length >= 4/);
+  assert.match(ui, /const assetsBannerUp = Boolean\(assetsError\) \|\| \(!assetsReady && phase !== "title"\);/);
+  assert.equal((ui.match(/inert=\{saveConfirm !== null\}/g) ?? []).length, 2);
+  assert.equal((ui.match(/data-banner[\s>]/g) ?? []).length, 3);
+});
+
+test("R and game keys ignore Ctrl/Cmd/Alt; R held behind Save/Load", () => {
+  assert.match(scene, /if \(e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey\) return;\s+const st = useGame\.getState\(\);\s+if \(st\.saveMenu\) return;/);
+  assert.match(game, /if \(e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey\) return;/);
+  assert.match(scene, /p === "choose" \|\| p === "enemy" \|\| p === "qte" \|\| p === "fieldqte"\)\) recenterOrbit/);
+});
+
+test("QTE alert remounts per prompt so same digit re-announces", () => {
+  assert.equal((ui.match(/<p key=\{seq\} role="alert"/g) ?? []).length, 2);
+});
+
+test("save parser reports invalid items/poison/position, clamps vigor whole", () => {
+  assert.match(saves, /Array\.isArray\(d\.items\)/);
+  assert.match(saves, /poison was unreadable/);
+  assert.match(saves, /position x was unreadable/);
+  assert.match(saves, /clamp\(`\$\{id\} vigor`, h\.vigor, 0, stats\.vigorMax, true\)/);
+  assert.match(saves, /too many marks, extras dropped/);
+  // one-time spots still preserved (no potion farm)
+  assert.match(saves, /ONE_TIME_SPOT_IDS/);
+});
+
+test("Save confirmation announced inside Save/Load dialog", () => {
+  assert.match(ui, /Saved under the watch\." landed in the toast behind/);
+  assert.match(ui, /role="status" aria-live="polite" className="mt-2 text-center/);
+});

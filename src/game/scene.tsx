@@ -113,7 +113,9 @@ function loadMeshoptDecoder(): Promise<MeshoptDecoderApi> {
         // Keep the script element: removing it can cancel the download,
         // and a late landing must still be able to auto-recover the
         // gate (round 14) instead of failing permanently till Retry.
-        reject(new Error("meshopt decoder download stalled"));
+        const stallErr = new Error("meshopt decoder download stalled") as Error & { stalled?: boolean };
+        stallErr.stalled = true;
+        reject(stallErr);
       }, 15_000);
       s.onload = () => {
         window.clearTimeout(watchdog);
@@ -268,7 +270,7 @@ function DecoderGate({ children }: { children: ReactNode }) {
         for (const url of [...PARTY_GLB, ESMERALDA_URL, WALTER_URL, ...Object.values(KIT), ...Object.values(FOE_URL)]) {
           useGLTF.clear(modelUrl(url));
         }
-        if (st.assetsError?.includes("model decoder")) st.setAssetsError(null);
+        if (st.assetsError?.includes("model decoder") || st.assetsError?.includes("download stalled")) st.setAssetsError(null);
         setEpoch((e) => e + 1);
       }
       troubled = false;
@@ -305,12 +307,16 @@ function DecoderGate({ children }: { children: ReactNode }) {
           recover();
           return;
         }
-        // Surface it (overlay banner + Retry / stand-ins) and render the
-        // fallback world instead of a permanently blank scene. The gate
-        // stays closed: a dead decoder must not ungate Start/timer.
-        // If the script still lands later, recover() remounts children.
+        // Surface it (overlay banner + Retry / stand-ins). Round 15: a
+        // watchdog STALL is not a hard failure — rendering children then
+        // threw every GLB without a decoder into latched stand-ins
+        // (the exact round-14 bug, via the 15 s watchdog instead of the
+        // 20 s gate timer). Stall holds children until the script lands
+        // late, Retry succeeds, or stand-ins are chosen; only a real
+        // load error renders the fallback world. The gate stays closed
+        // either way: a dead decoder must not ungate Start/timer.
         troubled = true;
-        setFailed(true);
+        if (!(err as { stalled?: boolean } | null)?.stalled) setFailed(true);
         const st = useGame.getState();
         st.setAssetsError("(model decoder)");
         st.reportCriticalFailed("decoder", retry);
@@ -4657,7 +4663,15 @@ function useOrbitInput() {
       if (!blocked(e.target)) e.preventDefault();
     };
     const key = (e: KeyboardEvent) => {
-      const p = useGame.getState().phase;
+      // Round 15: Ctrl/Cmd/Alt+R is reload/find, not Recenter; R also
+      // fired behind the Save/Load modal (phase stays explore/title)
+      // and while typing in a field.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const st = useGame.getState();
+      if (st.saveMenu) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      const p = st.phase;
       if (e.code === "KeyR" && !e.repeat && (p === "explore" || p === "talk" || p === "title" || p === "choose" || p === "enemy" || p === "qte" || p === "fieldqte")) recenterOrbit();
     };
     window.addEventListener("pointerdown", down);

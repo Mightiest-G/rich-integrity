@@ -65,6 +65,9 @@ export function Game() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return;
+      // Round 15: Ctrl/Cmd/Alt chords belong to the browser/OS (Ctrl+1
+      // tab switch answered the QTE, Ctrl+E/Q/G fired game actions).
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const s = useGame.getState();
       // Enter/Space on a focused control belongs to that control: the
       // browser fires its click natively (Start, Menu, dialogue, QTE

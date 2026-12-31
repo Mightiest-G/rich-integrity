@@ -195,6 +195,7 @@ function AssetsErrorBanner() {
   const standIns = useGame((s) => s.playWithStandIns);
   const dismiss = useGame((s) => s.dismissAssetsError);
   const phase = useGame((s) => s.phase);
+  const saveConfirm = useGame((s) => s.saveConfirm);
   if (!error) {
     // Retry during a run re-gates the watch; say so instead of silently pausing it
     if (ready || phase === "title") return null;
@@ -210,6 +211,9 @@ function AssetsErrorBanner() {
       role="alert"
       aria-live="assertive"
       data-banner
+      // Round 15: behind the overwrite confirm the banner is inert —
+      // its buttons leaked past the nested trap by pointer.
+      inert={saveConfirm !== null}
       className="pointer-events-auto absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">
@@ -239,13 +243,20 @@ function AudioNoticeBanner() {
   const notice = useGame((s) => s.audioNotice);
   const dismiss = useGame((s) => s.dismissAudioNotice);
   const assetsError = useGame((s) => s.assetsError);
+  const assetsReady = useGame((s) => s.assetsReady);
+  const phase = useGame((s) => s.phase);
+  const saveConfirm = useGame((s) => s.saveConfirm);
   if (!notice) return null;
+  // Round 15: the reloading-models status banner (no assetsError) also
+  // occupies the top slot; offset below it too, not just below errors.
+  const assetsBannerUp = Boolean(assetsError) || (!assetsReady && phase !== "title");
   return (
     <div
       role="status"
       aria-live="polite"
       data-banner
-      className={`pointer-events-auto absolute ${assetsError ? "top-[calc(max(1rem,env(safe-area-inset-top))+7rem)]" : "top-[max(1rem,env(safe-area-inset-top))]"} left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring`}
+      inert={saveConfirm !== null}
+      className={`pointer-events-auto absolute ${assetsBannerUp ? "top-[calc(max(1rem,env(safe-area-inset-top))+7rem)]" : "top-[max(1rem,env(safe-area-inset-top))]"} left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring`}
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">{notice}</p>
       <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={() => { dismiss(); restoreFocusSoon(); }}>
@@ -1058,6 +1069,7 @@ function useQteShown() {
 
 function Qte() {
   const digit = useGame((s) => s.qteDigit);
+  const seq = useGame((s) => s.qteSeq);
   const answer = useGame((s) => s.answerQte);
   useQteShown();
   return (
@@ -1067,7 +1079,9 @@ function Qte() {
         <p className="font-display text-5xl text-paper" aria-hidden>
           {digit}
         </p>
-        <p role="alert" aria-live="assertive" className="sr-only">
+        {/* key by seq: a repeated digit is identical alert text, which
+            screen readers do not re-announce without a remount */}
+        <p key={seq} role="alert" aria-live="assertive" className="sr-only">
           Chain prompt: press {digit}
         </p>
         <div className="mt-3 grid grid-cols-4 gap-2">
@@ -1084,6 +1098,7 @@ function Qte() {
 
 function FieldQte() {
   const field = useGame((s) => s.field);
+  const seq = useGame((s) => s.qteSeq);
   const answer = useGame((s) => s.answerQte);
   useQteShown();
   if (!field) return null;
@@ -1095,7 +1110,7 @@ function FieldQte() {
         <p className="font-display text-7xl text-paper" aria-hidden>
           {field.digit}
         </p>
-        <p role="alert" aria-live="assertive" className="sr-only">
+        <p key={seq} role="alert" aria-live="assertive" className="sr-only">
           {title} prompt {field.step + 1} of {field.steps}: press {field.digit}
         </p>
         <div className="mt-3 grid grid-cols-4 gap-2">
@@ -1226,6 +1241,7 @@ function SaveLoad() {
   const remaining = useGame((s) => s.remainingMs);
   const assetsReady = useGame((s) => s.assetsReady);
   const notices = useGame((s) => s.saveNotices);
+  const toast = useGame((s) => s.toast);
   const canSave = from === "halted";
   // Back returns focus to the button that opened this screen (Halted's
   // Save, or Title's Continue); a Load lands in explore and the
@@ -1251,6 +1267,9 @@ function SaveLoad() {
         <h2 className="text-center font-display text-3xl text-paper">Save / Load</h2>
         {canSave && <p className="mt-1 text-center font-sans text-sm text-muted">Current run · {REGION_META[region].name} · {formatTime(remaining)} left</p>}
         <p className="text-center font-sans text-xs text-muted">Back / B / Start / Esc · {canSave ? "returns to Halted" : "returns to Title"}</p>
+        {/* Round 15: "Saved under the watch." landed in the toast behind
+            this modal (inert Halted), so SR users heard no confirmation. */}
+        {toast && <p role="status" aria-live="polite" className="mt-2 text-center font-sans text-sm text-paper">{toast}</p>}
         {notices.length > 0 && (
           <div role="alert" className="mx-auto mt-3 max-w-md rounded-2xl bg-ink px-4 py-3 ring-2 ring-danger">
             {notices.map((n) => (
