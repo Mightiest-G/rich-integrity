@@ -104,8 +104,10 @@ export function canAct(s: Pick<ControlTarget, "phase" | "spellOpen" | "saveMenu"
   return s.phase === "choose" && !s.spellOpen && !s.saveMenu;
 }
 
-/** Esc / Start / B as "back": close the overwrite confirm, then the save screen.
- *  Returns true when it handled the press. */
+/** Esc / Start / B as "back": close the overwrite confirm, then the save
+ *  screen, then the spells list. Returns true when it handled the press.
+ *  (Esc in the spells list used to pause instead of exiting the list;
+ *  gamepad B already exited it.) */
 export function menuBack(s: ControlTarget): boolean {
   if (s.saveConfirm !== null) {
     s.cancelSaveConfirm();
@@ -113,6 +115,10 @@ export function menuBack(s: ControlTarget): boolean {
   }
   if (s.saveMenu) {
     s.closeSaveLoad();
+    return true;
+  }
+  if (s.phase === "choose" && s.spellOpen) {
+    s.closeSpells();
     return true;
   }
   return false;

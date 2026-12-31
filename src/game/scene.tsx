@@ -4569,6 +4569,9 @@ function useOrbitInput() {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const st = useGame.getState();
       if (st.saveMenu) return;
+      // R also fired behind the Title start-new-run confirm, where the
+      // Recenter button itself is disabled.
+      if (document.querySelector("[data-start-confirm]")) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
       const p = st.phase;

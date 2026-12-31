@@ -212,8 +212,11 @@ function AssetsErrorBanner() {
       aria-live="assertive"
       data-banner
       // Round 15: behind the overwrite confirm the banner is inert —
-      // its buttons leaked past the nested trap by pointer.
-      inert={saveConfirm !== null}
+      // its buttons leaked past the nested trap by pointer. Round 16:
+      // also inert during a QTE, so Retry/Dismiss cannot steal the
+      // reaction window (or re-gate models mid-prompt); it returns
+      // when the prompt ends.
+      inert={saveConfirm !== null || phase === "qte" || phase === "fieldqte"}
       className="pointer-events-auto absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">
@@ -255,7 +258,7 @@ function AudioNoticeBanner() {
       role="status"
       aria-live="polite"
       data-banner
-      inert={saveConfirm !== null}
+      inert={saveConfirm !== null || phase === "qte" || phase === "fieldqte"}
       className={`pointer-events-auto absolute ${assetsBannerUp ? "top-[calc(max(1rem,env(safe-area-inset-top))+7rem)]" : "top-[max(1rem,env(safe-area-inset-top))]"} left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring`}
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">{notice}</p>
@@ -413,7 +416,7 @@ function Title() {
           type="button"
           aria-pressed={qteExtended}
           disabled={!!confirmDose}
-          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
+          className="toggle-btn min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleQteExtended}
         >
           Longer reaction time
@@ -422,7 +425,7 @@ function Title() {
           type="button"
           aria-pressed={!musicMuted}
           disabled={!!confirmDose}
-          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
+          className="toggle-btn min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleMusicMute}
         >
           Music
@@ -431,7 +434,7 @@ function Title() {
           type="button"
           aria-pressed={!sfxMuted}
           disabled={!!confirmDose}
-          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
+          className="toggle-btn min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleSfxMute}
         >
           Sound effects
@@ -440,7 +443,7 @@ function Title() {
           type="button"
           aria-pressed={contrastOn}
           disabled={!!confirmDose}
-          className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
+          className="toggle-btn min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleContrast}
         >
           Contrast
@@ -1190,10 +1193,10 @@ function PauseMenu() {
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
           <button type="button" data-antidote className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={antidote}>Use antidote ({items.antidote})</button>
           <button type="button" data-pause-save className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
-          <button type="button" aria-pressed={hi} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>Contrast</button>
-          <button type="button" aria-pressed={!musicMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>Music</button>
-          <button type="button" aria-pressed={!sfxMuted} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleSfxMute}>Sound effects</button>
-          <button type="button" aria-pressed={qteExtended} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleQteExtended}>Longer reaction time</button>
+          <button type="button" aria-pressed={hi} className="toggle-btn min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>Contrast</button>
+          <button type="button" aria-pressed={!musicMuted} className="toggle-btn min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>Music</button>
+          <button type="button" aria-pressed={!sfxMuted} className="toggle-btn min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleSfxMute}>Sound effects</button>
+          <button type="button" aria-pressed={qteExtended} className="toggle-btn min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleQteExtended}>Longer reaction time</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-danger" onClick={title}>Title</button>
         </div>
       </div>
