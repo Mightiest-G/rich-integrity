@@ -50,7 +50,7 @@ test("R recenter is blocked behind the start confirm and save menu", () => {
 
 test("banners are inert during QTE prompts", () => {
   assert.equal(
-    (ui.match(/inert=\{saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte"\}/g) ?? []).length,
+    (ui.match(/const bannerInert = saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte";/g) ?? []).length,
     2,
     "assets + audio banners",
   );

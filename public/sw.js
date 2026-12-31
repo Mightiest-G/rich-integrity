@@ -14,6 +14,9 @@
 //   and never fetched from the asset origin.
 // - Navigations and the manifest: network-first (a new deploy is picked
 //   up immediately), falling back to the cached copy when offline.
+//   Round 17: every SW fetch is time-bounded — a stalled network used
+//   to hang navigation forever with a good shell sitting in cache,
+//   and a hung precache fetch stalled install the same way.
 // - Same-origin static files (hashed assets, icons, favicon): cache-first
 //   into the versioned shell cache; the hashes make them immutable and
 //   old generations are pruned on activation.
@@ -36,6 +39,26 @@ var BUILD = "__RI_BUILD__";
 var SHELL_CACHE = "ri-shell-" + BUILD;
 var RUNTIME_CACHE = "ri-runtime-v1";
 var ASSET_ORIGIN = "https://pub-f6609787affe4c598971d5246cd95af5.r2.dev";
+var NAV_TIMEOUT_MS = 4000;
+var FETCH_TIMEOUT_MS = 10000;
+function timeoutSignal(ms) {
+  return typeof AbortSignal !== "undefined" && AbortSignal.timeout
+    ? AbortSignal.timeout(ms)
+    : undefined;
+}
+function precacheOne(cache, url) {
+  return fetchTimed(url, { credentials: "same-origin", cache: "reload" }).then(function (res) {
+    if (!res.ok) throw new Error("precache " + url + ": " + res.status);
+    return cache.put(url, res);
+  });
+}
+function fetchTimed(input, init, ms) {
+  var opts = {};
+  if (init) for (var k in init) opts[k] = init[k];
+  var sig = timeoutSignal(ms || FETCH_TIMEOUT_MS);
+  if (sig && !opts.signal) opts.signal = sig;
+  return fetch(input, opts);
+}
 var PRECACHE = [
   "/",
   "/favicon.svg",
@@ -158,11 +181,11 @@ function precacheShell(cache) {
   });
   return Promise.allSettled(
     optional.map(function (url) {
-      return cache.add(url);
+      return precacheOne(cache, url);
     }),
   )
     .then(function () {
-      return fetch("/", { credentials: "same-origin", cache: "reload" });
+      return fetchTimed("/", { credentials: "same-origin", cache: "reload" });
     })
     .then(function (res) {
       if (!res.ok) throw new Error("precache /: " + res.status);
@@ -179,7 +202,7 @@ function precacheShell(cache) {
         return cache.put("/", copy).then(function () {
           return Promise.all(
             urls.map(function (url) {
-              return cache.add(url);
+              return precacheOne(cache, url);
             }),
           ).then(function () {
             // Route chunks are referenced from inside the entry bundle,
@@ -191,7 +214,7 @@ function precacheShell(cache) {
                   return url.endsWith(".js");
                 })
                 .map(function (url) {
-                  return fetch(url, { cache: "reload" }).then(function (r) {
+                  return fetchTimed(url, { cache: "reload" }).then(function (r) {
                     if (!r.ok) throw new Error("precache chunk scan " + url + ": " + r.status);
                     return r.text();
                   }).then(function (js) {
@@ -206,7 +229,7 @@ function precacheShell(cache) {
             ).then(function () {
               return Promise.all(
                 chunks.map(function (url) {
-                  return cache.add(url);
+                  return precacheOne(cache, url);
                 }),
               ).then(function () {
                 // Verify, don't assume: every critical entry must be
@@ -304,7 +327,9 @@ function cacheNameFor(url) {
 }
 
 function networkFirst(request, cacheKey, event) {
-  return fetch(request)
+  // Round 17: bound the wait. On timeout/error serve the cached shell;
+  // with nothing cached, retry untimed rather than failing the load.
+  return fetchTimed(request, null, NAV_TIMEOUT_MS)
     .then(function (response) {
       var put = cachePut(SHELL_CACHE, cacheKey || request, response);
       if (event && event.waitUntil) event.waitUntil(put);
@@ -313,7 +338,9 @@ function networkFirst(request, cacheKey, event) {
     .catch(function () {
       return caches.match(cacheKey || request, { ignoreSearch: true }).then(function (cached) {
         if (cached) return cached;
-        return caches.match(request, { ignoreSearch: true });
+        return caches.match(request, { ignoreSearch: true }).then(function (hit) {
+          return hit || fetch(request);
+        });
       });
     });
 }
@@ -327,7 +354,7 @@ function rangeFromCache(request, cacheName, event) {
     // generation of an audio file forever after an asset bump.
     return cache.match(request.url).then(function (full) {
       if (full) return full;
-      return fetch(request.url).then(function (res) {
+      return fetchTimed(request.url, null, 30000).then(function (res) {
         if (!res.ok) return res;
         var put = cache
           .put(request.url, res.clone())
@@ -401,7 +428,7 @@ self.addEventListener("fetch", function (event) {
   event.respondWith(
     caches.match(request).then(function (cached) {
       if (cached) return cached;
-      return fetch(request).then(function (response) {
+      return fetchTimed(request, null, 30000).then(function (response) {
         if (event.waitUntil) event.waitUntil(cachePut(cacheName, request, response));
         return response;
       });

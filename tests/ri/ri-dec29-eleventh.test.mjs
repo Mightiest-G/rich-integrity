@@ -99,7 +99,12 @@ test("SW precache fail-closed: flaky bundle fails install, partial shell deleted
     delete: async (name) => stores.delete(name),
     match: async () => undefined,
   };
-  const fetchStub = async () => new Response('<script src="/assets/index-AAA.js"></script>', { status: 200 });
+  // Round 17: precache fetches (time-bounded) instead of cache.add, so
+  // the flaky bundle fails at fetch time, still fail-closed.
+  const fetchStub = async (url) => {
+    if (String(url).includes("index-")) throw new Error("flaky");
+    return new Response('<script src="/assets/index-AAA.js"></script>', { status: 200 });
+  };
   vm.runInNewContext(sw, { self, caches, fetch: fetchStub, URL, Response, console });
   let installed;
   handlers.install({ waitUntil: (p) => (installed = p) });

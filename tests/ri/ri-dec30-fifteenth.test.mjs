@@ -28,7 +28,7 @@ test("banners accumulate, offset below reloading banner, inert behind confirm", 
   assert.match(store, /parts\.length >= 4/);
   assert.match(ui, /const assetsBannerUp = Boolean\(assetsError\) \|\| \(!assetsReady && phase !== "title"\);/);
   // round 16: banners are also inert during QTE prompts
-  assert.equal((ui.match(/inert=\{saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte"\}/g) ?? []).length, 2);
+  assert.equal((ui.match(/const bannerInert = saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte";/g) ?? []).length, 2); // round 17: named const + focus rescue
   assert.equal((ui.match(/data-banner[\s>]/g) ?? []).length, 3);
 });
 

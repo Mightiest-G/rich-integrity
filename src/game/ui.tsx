@@ -48,6 +48,26 @@ function restoreFocusSoon() {
   });
 }
 
+/** Round 17 banner focus: when a banner goes inert (QTE starts, or
+ *  the overwrite confirm opens) while focus sits on its Retry/Dismiss,
+ *  inert drops focus to <body> and Tab/SR restart from the top.
+ *  Hand focus to the phase landmark (QTE answer / confirm) instead.
+ *  Only rescue focus that was inside this banner; never steal. */
+function useBannerInertFocus(inert: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!inert) return;
+    const cur = document.activeElement;
+    if (cur && ref.current?.contains(cur)) {
+      requestAnimationFrame(() => {
+        const now = document.activeElement;
+        if (!now || now === document.body || ref.current?.contains(now)) focusLandmark();
+      });
+    }
+  }, [inert]);
+  return ref;
+}
+
 export function Overlay() {
   const phase = useGame((s) => s.phase);
   const region = useGame((s) => s.region);
@@ -196,6 +216,8 @@ function AssetsErrorBanner() {
   const dismiss = useGame((s) => s.dismissAssetsError);
   const phase = useGame((s) => s.phase);
   const saveConfirm = useGame((s) => s.saveConfirm);
+  const bannerInert = saveConfirm !== null || phase === "qte" || phase === "fieldqte";
+  const bannerRef = useBannerInertFocus(bannerInert);
   if (!error) {
     // Retry during a run re-gates the watch; say so instead of silently pausing it
     if (ready || phase === "title") return null;
@@ -216,7 +238,8 @@ function AssetsErrorBanner() {
       // also inert during a QTE, so Retry/Dismiss cannot steal the
       // reaction window (or re-gate models mid-prompt); it returns
       // when the prompt ends.
-      inert={saveConfirm !== null || phase === "qte" || phase === "fieldqte"}
+      ref={bannerRef}
+      inert={bannerInert}
       className="pointer-events-auto absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">
@@ -253,12 +276,15 @@ function AudioNoticeBanner() {
   // Round 15: the reloading-models status banner (no assetsError) also
   // occupies the top slot; offset below it too, not just below errors.
   const assetsBannerUp = Boolean(assetsError) || (!assetsReady && phase !== "title");
+  const bannerInert = saveConfirm !== null || phase === "qte" || phase === "fieldqte";
+  const bannerRef = useBannerInertFocus(bannerInert);
   return (
     <div
       role="status"
       aria-live="polite"
       data-banner
-      inert={saveConfirm !== null || phase === "qte" || phase === "fieldqte"}
+      ref={bannerRef}
+      inert={bannerInert}
       className={`pointer-events-auto absolute ${assetsBannerUp ? "top-[calc(max(1rem,env(safe-area-inset-top))+7rem)]" : "top-[max(1rem,env(safe-area-inset-top))]"} left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring`}
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">{notice}</p>

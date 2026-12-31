@@ -20,7 +20,10 @@ export function bindPad(get: () => ControlTarget): () => void {
     for (let i = 0; i < now.length; i++) {
       if (now[i] && !prev[i]) {
         const s = get();
-        if (i === PAD.R3 && (s.phase === "explore" || s.phase === "talk" || s.phase === "title" || s.phase === "choose" || s.phase === "enemy" || s.phase === "qte" || s.phase === "fieldqte")) recenterOrbit();
+        // Round 17: R3 parity with the R key (round 16) — no recenter
+        // behind Save/Load, the overwrite confirm, or the Title
+        // start-new-run confirm, where Recenter itself is disabled.
+        if (i === PAD.R3 && !s.saveMenu && s.saveConfirm === null && !document.querySelector("[data-start-confirm]") && (s.phase === "explore" || s.phase === "talk" || s.phase === "title" || s.phase === "choose" || s.phase === "enemy" || s.phase === "qte" || s.phase === "fieldqte")) recenterOrbit();
         else padDown(i, s);
       } else if (!now[i] && prev[i]) padUp(i, get());
     }

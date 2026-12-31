@@ -276,14 +276,23 @@ function CriticalProbes({ generation }: { generation: number }) {
   // criticals as failed (banner offers Retry / stand-ins); a download
   // that lands late still reports loaded and re-opens the gate.
   useEffect(() => {
-    const stall = window.setTimeout(() => {
+    let stall = 0;
+    const check = () => {
+      // Round 17: a hidden tab throttles downloads and nobody sees the
+      // banner — hold the watchdog while hidden (Creamy deploy rule)
+      // instead of failing models that are merely backgrounded.
+      if (document.hidden) {
+        stall = window.setTimeout(check, 5_000);
+        return;
+      }
       const st = useGame.getState();
       if (st.assetsRetry !== generation || st.assetsReady) return;
       const pending = CRITICAL_GLB.filter((a) => st.assetsGate.status[a.id] === "pending");
       if (!pending.length) return;
       for (const a of pending) st.reportCriticalFailed(a.id, generation);
       st.setAssetsError("(download stalled)");
-    }, 30_000);
+    };
+    stall = window.setTimeout(check, 30_000);
     return () => window.clearTimeout(stall);
   }, [generation]);
   return (
