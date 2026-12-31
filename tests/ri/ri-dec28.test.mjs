@@ -159,13 +159,14 @@ test("gate: Retry disables Start immediately and ignores stale-generation report
   mock.timers.tick(2000);
 });
 
-test("gate wiring: boundaries/probes/decoder report, nothing ungates directly; banner offers stand-ins", () => {
+test("gate wiring: boundaries/probes report, decoder bundled not gated, nothing ungates directly; banner offers stand-ins", () => {
   const scene = code("scene.tsx");
   assert.ok(!/setAssetsReady/.test(scene), "scene never ungates directly");
   assert.match(scene, /reportCriticalFailed\(this\.props\.critical\.id/);
   assert.match(scene, /reportCriticalLoaded\(id, generation\)/);
-  assert.match(scene, /reportCriticalFailed\("decoder", retry\)/);
-  assert.match(scene, /reportCriticalLoaded\("decoder", retry\)/);
+  // Dec 30 better route: decoder is bundled, never a gate asset/report
+  assert.doesNotMatch(scene, /reportCritical(\.Loaded|Failed)\("decoder"/);
+  assert.ok(!gate.CRITICAL_ASSETS.includes("decoder"));
   const ui = code("ui.tsx");
   assert.match(ui, /Play with stand-ins/);
   assert.match(ui, /playWithStandIns/);

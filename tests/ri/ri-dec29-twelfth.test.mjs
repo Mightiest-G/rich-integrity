@@ -50,9 +50,10 @@ test("Recenter is a momentary action: no aria-pressed, R shortcut named in explo
   assert.match(ui, /aria-label="Recenter camera"\s+aria-keyshortcuts="r"/);
 });
 
-test("first-load gating: decoder and critical GLB stalls surface Retry/stand-ins", () => {
-  assert.match(scene, /model decoder stalled/);
-  assert.match(scene, /st\.reportCriticalFailed\("decoder", retry\);[\s\S]{0,40}20_000/);
+test("first-load gating: critical GLB stall surfaces Retry/stand-ins; no decoder stall path", () => {
+  // Dec 30 better route: bundled decoder, so no decoder stall banner/hold
+  assert.doesNotMatch(scene, /model decoder stalled/);
+  assert.doesNotMatch(scene, /reportCriticalFailed\("decoder"/);
   assert.match(scene, /download stalled/);
   assert.match(scene, /reportCriticalFailed\(a\.id, generation\)/);
   assert.match(scene, /30_000/);

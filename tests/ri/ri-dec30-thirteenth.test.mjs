@@ -13,13 +13,16 @@ const ui = readFileSync(G("ui.tsx"), "utf8");
 const scene = readFileSync(G("scene.tsx"), "utf8");
 const audio = readFileSync(G("audio.ts"), "utf8");
 
-test("meshopt decoder watchdog: stall rejects, script dropped, Retry refetches", () => {
-  assert.match(scene, /meshopt decoder download stalled/);
-  // round 14: watchdog keeps the script so a late landing auto-recovers
-  assert.match(scene, /const watchdog = window\.setTimeout\(\(\) => \{/);
-  assert.match(scene, /\}, 15_000\);/);
-  // rejected load clears the cached promise (existing) so Retry refetches
-  assert.match(scene, /meshoptLoad\.catch\(\(\) => \{\s+meshoptLoad = null;/);
+test("meshopt decoder bundled: no watchdog/script fetch; Retry clears GLB cache", () => {
+  // Dec 30 better route replaces the round-13 watchdog entirely
+  assert.doesNotMatch(scene, /meshopt decoder download stalled/);
+  assert.doesNotMatch(scene, /meshopt_decoder\.js/);
+  assert.doesNotMatch(scene, /createElement\("script"\)/);
+  assert.match(scene, /from "\.\/meshopt\.ts"/);
+  // Retry truly refetches: cached GLB results/errors dropped per generation
+  assert.match(scene, /clearedGeneration !== retry/);
+  assert.match(scene, /useGLTF\.clear\(assetUrl\(modelPath\(url, false\)\)\);/);
+  assert.match(scene, /useGLTF\.clear\(assetUrl\(modelPath\(url, true\)\)\);/);
 });
 
 test("audio decoder stall: fetch abort + decode timeout + one retry + fallback", () => {

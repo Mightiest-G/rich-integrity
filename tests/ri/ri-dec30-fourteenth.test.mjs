@@ -17,24 +17,21 @@ const scene = readFileSync(G("scene.tsx"), "utf8");
 const audio = readFileSync(G("audio.ts"), "utf8");
 const pad = readFileSync(G("pad.ts"), "utf8");
 
-test("decoder stall does not render children; hard fail/degraded/ready do", () => {
-  assert.match(scene, /if \(!ready && !failed && !degraded\) return null;/);
-  assert.match(scene, /const degraded = useGame\(\(st\) => st\.assetsGate\.degraded\);/);
-  assert.match(scene, /\(model decoder stalled\)/);
+test("bundled decoder gate: children wait only for WASM settle, no stall hold", () => {
+  // Dec 30 better route replaces rounds 14-15 stall/late-landing logic
+  assert.match(scene, /const \[settled, setSettled\] = useState\(\(\) => decoderState\(\) !== "pending"\);/);
+  assert.match(scene, /if \(!settled\) return null;/);
+  assert.doesNotMatch(scene, /model decoder stalled/);
+  assert.doesNotMatch(scene, /decoderListeners/);
+  assert.doesNotMatch(scene, /notifyDecoderLanded/);
 });
 
-test("late decoder landing auto-recovers: notify, cache clear, remount, banner clear", () => {
-  assert.match(scene, /const decoderListeners = new Set<\(\) => void>\(\);/);
-  assert.match(scene, /notifyDecoderLanded\(\);/);
-  // watchdog keeps the script so a late landing is still possible
-  assert.doesNotMatch(scene, /s\.remove\(\);\s+reject\(new Error\("meshopt decoder download stalled"\)\)/);
-  assert.match(scene, /decoderListeners\.add\(recover\);/);
+test("decoder failure routes to uncompressed originals; Retry clears every model cache", () => {
+  assert.match(scene, /if \(!ok\) useGame\.getState\(\)\.setDecoderFallback\(true\);/);
+  assert.match(scene, /for \(const url of PARTY_GLB\) useModel\.preload\(url\);/);
   assert.match(scene, /Object\.values\(KIT\)/);
   assert.match(scene, /Object\.values\(FOE_URL\)/);
-  assert.match(scene, /assetsError\?\.includes\("model decoder"\)/);
-  assert.match(scene, /setEpoch\(\(e\) => e \+ 1\);/);
-  assert.match(scene, /<Fragment key=\{epoch\}>\{children\}<\/Fragment>/);
-  assert.match(scene, /reportCriticalLoaded\("decoder", retry\);/);
+  assert.match(scene, /if \(decoderState\(\) === "ready"\) gltf\.setMeshoptDecoder\(MeshoptDecoder\);/);
 });
 
 test("focus landmarks rescue BODY on phase/gate transitions", () => {

@@ -1,8 +1,8 @@
 // Critical-asset loading gate (Dec 28 second + third playtests).
 //
 // Start and the watch timer stay gated until EVERY critical asset (the
-// meshopt decoder, the party GLBs and the first-fight enemy model) has
-// loaded, or the player explicitly
+// party GLBs and the first-fight enemy model) has loaded, or the player
+// explicitly
 // chooses to play with stand-ins after a failure. One failed asset used to
 // ungate Start early (the error boundary marked the whole party "ready"
 // while the rest were still streaming), and Retry left Start live while the
@@ -13,7 +13,11 @@
 // so a failed enemy download silently swapped the imps for capsule
 // stand-ins mid-fight. Later regions' foes stay non-critical (their failure
 // is announced with a stand-ins banner instead of holding Start).
-export const CRITICAL_ASSETS = ["decoder", "warden", "pusher", "trippy", "gun", "sword", "imp"] as const;
+// The meshopt decoder is NOT a critical asset any more: it is bundled
+// with the app (meshopt.ts), so there is no decoder download to gate
+// on, and a decoder init failure routes to uncompressed models instead
+// of holding Start.
+export const CRITICAL_ASSETS = ["warden", "pusher", "trippy", "gun", "sword", "imp"] as const;
 export type CriticalAssetId = (typeof CRITICAL_ASSETS)[number];
 
 export type AssetStatus = "pending" | "loaded" | "failed";

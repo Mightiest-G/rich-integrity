@@ -153,13 +153,13 @@ export type GameStore = {
   /** true while a hidden tab's auto-pause is in effect (manual pause is not) */
   autoPaused: boolean;
   setTabHidden: (hidden: boolean) => void;
-  /** critical-asset gate (decoder + party GLBs): Start, Load, game-over
+  /** critical-asset gate (party GLBs): Start, Load, game-over
    * Retry and the watch timer stay gated until every critical asset has
    * loaded or the player explicitly chooses stand-ins after a failure */
   assetsGate: AssetGate;
   /** derived from assetsGate, kept as a plain boolean for the UI/timer */
   assetsReady: boolean;
-  /** last asset/decoder failure, shown with Retry / stand-ins affordances */
+  /** last asset failure, shown with Retry / stand-ins affordances */
   assetsError: string | null;
   /** bumped by the Retry button; scene loaders key off it */
   assetsRetry: number;
@@ -169,6 +169,10 @@ export type GameStore = {
   playWithStandIns: () => void;
   setAssetsError: (msg: string | null) => void;
   retryAssets: () => void;
+  /** bundled decoder init failed: uncompressed originals are loading
+   * instead (slower); the Title loading line says so */
+  decoderFallback: boolean;
+  setDecoderFallback: (on: boolean) => void;
   /** accessibility: longer QTE reaction window */
   qteExtended: boolean;
   toggleQteExtended: () => void;
@@ -1074,8 +1078,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       const gate = reportAssetLoaded(get().assetsGate, id, generation);
       if (gate !== get().assetsGate) {
         const open = assetGateOpen(gate);
-        // A stalled download that finally lands re-opens the gate; the
-        // stall/failure banner must not keep claiming models failed.
+        // A download that lands late (after the stall timeout reported
+        // it failed) re-opens the gate; the failure banner must not
+        // keep claiming models failed.
         set({ assetsGate: gate, assetsReady: open, ...(open ? { assetsError: null } : {}) });
       }
     },
@@ -1112,6 +1117,10 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       // until the new generation loads (or stand-ins are chosen again).
       const gate = retryAssetGate(get().assetsGate);
       set({ assetsGate: gate, assetsReady: false, assetsRetry: gate.generation, assetsError: null });
+    },
+    decoderFallback: false,
+    setDecoderFallback: (on) => {
+      if (get().decoderFallback !== on) set({ decoderFallback: on });
     },
     qteExtended: (() => {
       try {

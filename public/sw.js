@@ -9,13 +9,15 @@
 // - Install: precache the document, manifest and icons, plus the hashed
 //   /assets/* files the document references (parsed out of the HTML,
 //   since their names change every build), so a first online visit
-//   leaves a complete shell behind.
+//   leaves a complete shell behind. The meshopt decoder is bundled
+//   inside the hashed route chunk, so it is precached with the shell
+//   and never fetched from the asset origin.
 // - Navigations and the manifest: network-first (a new deploy is picked
 //   up immediately), falling back to the cached copy when offline.
 // - Same-origin static files (hashed assets, icons, favicon): cache-first
 //   into the versioned shell cache; the hashes make them immutable and
 //   old generations are pruned on activation.
-// - Game files on the R2 asset origin (models, audio, decoder) and the
+// - Game files on the R2 asset origin (models, audio) and the
 //   Google Fonts files: cache-first runtime caching in a stable cache,
 //   so regions and tracks already fetched keep working offline across
 //   deploys. Versioned URLs (?v=) are matched EXACTLY (the audio range

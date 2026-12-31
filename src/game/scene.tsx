@@ -1,12 +1,13 @@
 import { useAnimations, useGLTF } from "@react-three/drei";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Component, Fragment, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as THREE from "three";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
 import { MeshoptSimplifier } from "meshoptimizer";
+import { MeshoptDecoder, decoderState, modelPath, preloadDecoder } from "./meshopt.ts";
 import { ENCOUNTERS, ENEMY_META, POND, REGION_META, SPOTS, inDeepWater } from "./data.ts";
-import { ASSET_BASE, assetUrl } from "./assets.ts";
+import { assetUrl } from "./assets.ts";
 import { consumeTaps, joy, look as lookJoy, setProbe, steerAxis, throttleAxis } from "./input.ts";
 import { BattleFx } from "./fx.tsx";
 import { advanceClock, camPunch, fxLog, hitStopNow, hits, spawnFx, spawnHit, useBladeTrail } from "./fxCore.ts";
@@ -68,80 +69,14 @@ function rng(seed: number) {
 }
 
 // Party files are the only ones the title waits on.
-// models-v2 is a drop-in mirror of models/ (meshoptimizer 1.3). drei's bundled
-// decoder is older and overwrites extendLoader, so useMeshopt stays false and
-// the R2 decoder is installed instead. sword.glb still needs KTX2/Basis;
-// detectSupport before the first compressed texture.
-const MESHOPT_SRC = `${ASSET_BASE}/meshopt_decoder.js`;
-
-type MeshoptDecoderApi = {
-  supported: boolean;
-  ready: Promise<void>;
-  useWorkers: (count: number) => void;
-};
-
-function meshoptOnWindow(): MeshoptDecoderApi | null {
-  const d = (window as Window & { MeshoptDecoder?: MeshoptDecoderApi }).MeshoptDecoder;
-  return d?.supported ? d : null;
-}
-
-let meshoptLoad: Promise<MeshoptDecoderApi> | null = null;
-// Round 14: a decoder script that lands AFTER the watchdog rejected (or
-// after the gate's stall banner) used to be invisible — the gate stayed
-// failed and every GLB that had thrown without a decoder stayed a
-// stand-in until manual Retry. Landing now notifies subscribers so the
-// gate can auto-recover (clear poisoned GLB cache, remount children).
-const decoderListeners = new Set<() => void>();
-function notifyDecoderLanded() {
-  for (const cb of [...decoderListeners]) cb();
-}
-function loadMeshoptDecoder(): Promise<MeshoptDecoderApi> {
-  if (typeof window === "undefined") return Promise.reject(new Error("meshopt decoder needs a window"));
-  const have = meshoptOnWindow();
-  if (have) return Promise.resolve(have);
-  if (!meshoptLoad) {
-    meshoptLoad = new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = MESHOPT_SRC;
-      s.async = true;
-      s.crossOrigin = "anonymous";
-      // Round 13 decoder watchdog: a stalled script neither loads nor
-      // errors, and the pending promise was cached forever, so Retry
-      // re-awaited the same hang. Time out, drop the script, and let
-      // the catch below clear the cache so Retry truly refetches.
-      const watchdog = window.setTimeout(() => {
-        // Keep the script element: removing it can cancel the download,
-        // and a late landing must still be able to auto-recover the
-        // gate (round 14) instead of failing permanently till Retry.
-        const stallErr = new Error("meshopt decoder download stalled") as Error & { stalled?: boolean };
-        stallErr.stalled = true;
-        reject(stallErr);
-      }, 15_000);
-      s.onload = () => {
-        window.clearTimeout(watchdog);
-        const d = meshoptOnWindow();
-        if (d) {
-          resolve(d);
-          notifyDecoderLanded();
-        } else reject(new Error("MeshoptDecoder missing after meshopt_decoder.js"));
-      };
-      s.onerror = () => {
-        window.clearTimeout(watchdog);
-        reject(new Error(`failed to load ${MESHOPT_SRC}`));
-      };
-      document.head.appendChild(s);
-    });
-    // A rejected load must not be cached forever: clearing it lets the
-    // Retry button actually re-fetch the decoder script.
-    meshoptLoad.catch(() => {
-      meshoptLoad = null;
-    });
-  }
-  return meshoptLoad;
-}
-
+// models-v2 is a drop-in mirror of models/ (meshoptimizer 1.3). The
+// decoder is bundled with the app (meshopt.ts, vendored 1.3) instead of
+// fetched from R2, so no decoder download can stall Start; if its WASM
+// init fails, modelUrl falls back to the uncompressed models/ originals.
+// drei's own decoder stays off (useMeshopt false) so it cannot overwrite
+// extendLoader. sword.glb still needs KTX2/Basis; detectSupport before
+// the first compressed texture.
 let meshoptWorkers = false;
-let meshoptDecoder: MeshoptDecoderApi | null = null;
 let ktx2Loader: KTX2Loader | null = null;
 let ktx2Detected = false;
 let partyQueued = false;
@@ -169,9 +104,14 @@ const ESMERALDA_NEAR = 5.6;
 
 function prepareDecoders(gl?: THREE.WebGLRenderer) {
   if (typeof window === "undefined") return;
-  if (!meshoptDecoder) meshoptDecoder = meshoptOnWindow();
-  if (meshoptDecoder && !meshoptWorkers) {
-    meshoptDecoder.useWorkers(2);
+  if (decoderState() === "ready" && !meshoptWorkers) {
+    try {
+      MeshoptDecoder.useWorkers(2);
+    } catch (err) {
+      // Blob workers blocked (CSP/old browser): decode on the main
+      // thread instead of failing the models.
+      console.error("[assets] meshopt workers unavailable; decoding on main thread", err);
+    }
     meshoptWorkers = true;
   }
   if (!ktx2Loader) {
@@ -186,15 +126,16 @@ function prepareDecoders(gl?: THREE.WebGLRenderer) {
 
 function extendLoaders(loader: unknown) {
   prepareDecoders();
-  const gltf = loader as { setMeshoptDecoder: (d: MeshoptDecoderApi) => void; setKTX2Loader: (d: KTX2Loader) => void };
-  if (meshoptDecoder) gltf.setMeshoptDecoder(meshoptDecoder);
+  const gltf = loader as { setMeshoptDecoder: (d: typeof MeshoptDecoder) => void; setKTX2Loader: (d: KTX2Loader) => void };
+  // Only install the decoder when it actually initialized; in fallback
+  // mode the uncompressed originals need no decoder at all.
+  if (decoderState() === "ready") gltf.setMeshoptDecoder(MeshoptDecoder);
   if (ktx2Loader) gltf.setKTX2Loader(ktx2Loader);
 }
 
-/** Same relative path as before, under models-v2/. Query strings stay. Audio is not rewritten. */
+/** Compressed models-v2/ mirror, or the uncompressed original on decoder failure. */
 function modelUrl(url: string): string {
-  const swapped = url.startsWith("/models/") ? `/models-v2/${url.slice("/models/".length)}` : url;
-  return assetUrl(swapped);
+  return assetUrl(modelPath(url));
 }
 
 function useModel(url: string) {
@@ -245,91 +186,50 @@ class AssetBoundary extends Component<
   }
 }
 
+// Retry generation whose cached GLB results were already dropped, so
+// the clear below runs once per Retry, before children remount.
+let clearedGeneration = 0;
+
+/**
+ * Holds model children until the bundled decoder has settled (ready, or
+ * failed into the uncompressed fallback). There is no decoder download
+ * any more, so no watchdog, stall banner or late-landing recovery: WASM
+ * init started at bundle load (meshopt.ts) and normally settles before
+ * the Title is even read. Children then load compressed models, or the
+ * uncompressed originals if init failed — either way the critical
+ * probes feed the Start gate, and a real GLB failure still surfaces
+ * through its AssetBoundary with Retry / stand-ins.
+ */
 function DecoderGate({ children }: { children: ReactNode }) {
-  const [ready, setReady] = useState(false);
-  const [failed, setFailed] = useState(false);
-  // Bumped on auto-recovery so latched AssetBoundaries remount and the
-  // GLBs load again now that a decoder exists.
-  const [epoch, setEpoch] = useState(0);
   const retry = useGame((st) => st.assetsRetry);
-  const degraded = useGame((st) => st.assetsGate.degraded);
+  const [settled, setSettled] = useState(() => decoderState() !== "pending");
+  // Retry must truly refetch: drei caches GLB results (including
+  // failures) by URL, so remounting alone could re-throw the cached
+  // error without any network request. Drop every model variant before
+  // the new generation's children mount.
+  if (retry > 0 && clearedGeneration !== retry) {
+    clearedGeneration = retry;
+    for (const url of [...PARTY_GLB, ESMERALDA_URL, WALTER_URL, ...Object.values(KIT), ...Object.values(FOE_URL)]) {
+      useGLTF.clear(assetUrl(modelPath(url, false)));
+      useGLTF.clear(assetUrl(modelPath(url, true)));
+    }
+  }
   useEffect(() => {
     let live = true;
-    let troubled = false; // stall banner or hard failure shown this generation
-    let recovered = false;
-    const recover = () => {
-      if (!live || (recovered && !troubled)) return;
-      recovered = true;
-      const st = useGame.getState();
-      st.reportCriticalLoaded("decoder", retry);
-      if (troubled || retry > 0) {
-        // Drop cached GLB errors (party, foes, kits, NPCs) so the
-        // remounted loaders fetch again with the decoder installed,
-        // and clear the stale stall/failure banner. Anything that
-        // still fails re-reports itself through its boundary.
-        for (const url of [...PARTY_GLB, ESMERALDA_URL, WALTER_URL, ...Object.values(KIT), ...Object.values(FOE_URL)]) {
-          useGLTF.clear(modelUrl(url));
-        }
-        if (st.assetsError?.includes("model decoder") || st.assetsError?.includes("download stalled")) st.setAssetsError(null);
-        setEpoch((e) => e + 1);
-      }
-      troubled = false;
-      setFailed(false);
-      setReady(true);
-    };
-    decoderListeners.add(recover);
-    // First-load gating (round 12): a stalled decoder script neither
-    // loads nor errors, so Start stayed disabled forever with no
-    // Retry/stand-ins. Surface it as a failure after 20 s. Round 14:
-    // a stall alone no longer renders the children — GLBs thrown
-    // without a decoder latched into stand-ins permanently. Children
-    // render on ready, on hard failure, or when the player explicitly
-    // chooses stand-ins; a late landing auto-recovers via recover().
-    const stall = window.setTimeout(() => {
+    void preloadDecoder().then((ok) => {
       if (!live) return;
-      troubled = true;
-      const st = useGame.getState();
-      st.setAssetsError("(model decoder stalled)");
-      st.reportCriticalFailed("decoder", retry);
-    }, 20_000);
-    loadMeshoptDecoder().then(
-      () => {
-        window.clearTimeout(stall);
-        recover();
-      },
-      (err) => {
-        window.clearTimeout(stall);
-        console.error(err);
-        if (!live) return;
-        // A decoder that already landed (late script from a previous
-        // attempt) beats this rejection: recover instead of failing.
-        if (meshoptOnWindow()) {
-          recover();
-          return;
-        }
-        // Surface it (overlay banner + Retry / stand-ins). Round 15: a
-        // watchdog STALL is not a hard failure — rendering children then
-        // threw every GLB without a decoder into latched stand-ins
-        // (the exact round-14 bug, via the 15 s watchdog instead of the
-        // 20 s gate timer). Stall holds children until the script lands
-        // late, Retry succeeds, or stand-ins are chosen; only a real
-        // load error renders the fallback world. The gate stays closed
-        // either way: a dead decoder must not ungate Start/timer.
-        troubled = true;
-        if (!(err as { stalled?: boolean } | null)?.stalled) setFailed(true);
-        const st = useGame.getState();
-        st.setAssetsError("(model decoder)");
-        st.reportCriticalFailed("decoder", retry);
-      },
-    );
+      if (!ok) useGame.getState().setDecoderFallback(true);
+      // Preload the critical models at the Start gate so Start waits
+      // only on downloads already in flight, in parallel.
+      for (const url of PARTY_GLB) useModel.preload(url);
+      setSettled(true);
+    });
     return () => {
       live = false;
-      decoderListeners.delete(recover);
-      window.clearTimeout(stall);
     };
   }, [retry]);
-  if (!ready && !failed && !degraded) return null;
-  return <Fragment key={epoch}>{children}</Fragment>;
+  if (!settled) return null;
+  return <>{children}</>;
 }
 
 function BootLoaders() {

@@ -183,8 +183,8 @@ function useModal<T extends HTMLElement>(restoreSelector?: string) {
   return ref;
 }
 
-/** Decoder/GLB failures land here (scene sets assetsError) instead of a
- * silent blank world. Retry re-runs the decoder + asset loaders and
+/** GLB failures land here (scene sets assetsError) instead of a
+ * silent blank world. Retry re-runs the asset loaders (cache cleared) and
  * re-gates Start/timer until they settle. When a critical asset failed,
  * Start stays disabled until the player explicitly chooses stand-ins. */
 function AssetsErrorBanner() {
@@ -299,6 +299,7 @@ function Title() {
   const hasSave = useGame((s) => s.hasSave);
   const assetsReady = useGame((s) => s.assetsReady);
   const assetsGate = useGame((s) => s.assetsGate);
+  const decoderFallback = useGame((s) => s.decoderFallback);
   const qteExtended = useGame((s) => s.qteExtended);
   const toggleQteExtended = useGame((s) => s.toggleQteExtended);
   const musicMuted = useGame((s) => s.musicMuted);
@@ -487,7 +488,9 @@ function Title() {
         <p role="status" className="mt-3 font-sans text-sm text-paper/90">
           {failedCritical(assetsGate).length > 0
             ? "A required model could not load. Retry above, or choose Play with stand-ins."
-            : "Loading the party and the first foes…"}
+            : decoderFallback
+              ? "Loading the party and the first foes (uncompressed models, so this can take longer)…"
+              : "Loading the party and the first foes…"}
         </p>
       )}
       <p className="mt-3 font-sans text-xs text-muted">Field trial is twenty minutes. The full dose is five hours, as written.</p>

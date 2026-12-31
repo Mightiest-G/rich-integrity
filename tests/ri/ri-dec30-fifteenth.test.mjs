@@ -15,11 +15,12 @@ const store = readFileSync(G("store.ts"), "utf8");
 const game = readFileSync(G("Game.tsx"), "utf8");
 const saves = readFileSync(G("saves.ts"), "utf8");
 
-test("decoder watchdog stall holds children; hard error renders fallback", () => {
-  assert.match(scene, /stallErr\.stalled = true;/);
-  assert.match(scene, /if \(!\(err as \{ stalled\?: boolean \} \| null\)\?\.stalled\) setFailed\(true\);/);
-  assert.match(scene, /if \(!ready && !failed && !degraded\) return null;/);
-  assert.match(scene, /includes\("download stalled"\)/);
+test("no decoder stall state; GLB download stall still surfaces Retry/stand-ins", () => {
+  // Dec 30 better route: bundled decoder removes the watchdog stall path
+  assert.doesNotMatch(scene, /stallErr/);
+  assert.doesNotMatch(scene, /model decoder/);
+  assert.match(scene, /if \(!settled\) return null;/);
+  assert.match(scene, /\(download stalled\)/);
 });
 
 test("banners accumulate, offset below reloading banner, inert behind confirm", () => {
