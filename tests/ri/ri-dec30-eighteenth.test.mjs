@@ -21,8 +21,8 @@ test("context loss pauses, banner truthful, restore resumes only own pause", () 
   assert.match(game, /e\.preventDefault\(\);/);
   assert.match(game, /webglcontextrestored/);
   assert.match(game, /setTabHidden\(true\)/);
-  assert.match(game, /restoreStalled/);
-  assert.match(game, /graphics context was lost/);
+  assert.match(ui, /restoreStalled/); // round 19: store/ui
+  assert.match(ui, /graphics context was lost/); // round 19: banner moved to ui stack
   // visibility resume must not unpause while context still lost
   assert.match(game, /else if \(!contextLostRef\.current\)/);
 });
@@ -38,7 +38,7 @@ test("banner focus captured before inert, callback ref", () => {
   assert.match(ui, /hadFocus\.current = true/);
   assert.match(ui, /addEventListener\("focusin"/);
   assert.match(ui, /const setRef = useCallback/);
-  assert.equal((ui.match(/useBannerInertFocus\(bannerInert\)/g) ?? []).length, 2);
+  assert.equal((ui.match(/useBannerInertFocus\(bannerInert\)/g) ?? []).length, 3); // round 19: + context banner
 });
 
 test("SW Basis: two-level quoted scan precaches transcoder js+wasm", () => {

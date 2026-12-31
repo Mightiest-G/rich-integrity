@@ -1,5 +1,5 @@
 import { Canvas } from "@react-three/fiber";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { resumeAudioAfterHidden, setBed, setMusicMuted, setSfxMuted, suspendAudioForHidden, unlockAudio } from "./audio.ts";
 import { isActivatableTarget, isNativeActivationKey, keyDown, keyUp } from "./controls.ts";
 import { skillsFor } from "./data.ts";
@@ -16,28 +16,33 @@ export function Game() {
   // reload the player had to guess at. preventDefault allows the
   // browser to restore the context; pause exactly like a hidden tab
   // while it is gone, resume only that pause on restore, and offer a
-  // truthful Reload if restore never comes.
-  const [contextLost, setContextLost] = useState(false);
-  const [restoreStalled, setRestoreStalled] = useState(false);
+  // truthful Reload if restore never comes. Round 19: state lives
+  // in the store; the banner renders in ui.tsx's banner stack.
   const stallTimer = useRef(0);
   const contextLostRef = useRef(false);
+  const boundCanvas = useRef<HTMLCanvasElement | null>(null);
   const onCanvasCreated = ({ gl }: { gl: { domElement: HTMLCanvasElement } }) => {
     const canvas = gl.domElement;
+    // Round 19: onCreated can fire again (remount/HMR); binding twice
+    // double-paused and double-timed. Bind once per canvas element.
+    if (boundCanvas.current === canvas) return;
+    boundCanvas.current = canvas;
     canvas.addEventListener("webglcontextlost", (e) => {
       e.preventDefault();
       contextLostRef.current = true;
-      setContextLost(true);
-      setRestoreStalled(false);
+      useGame.getState().setContextLost(true);
       suspendAudioForHidden();
       useGame.getState().setTabHidden(true);
       window.clearTimeout(stallTimer.current);
-      stallTimer.current = window.setTimeout(() => setRestoreStalled(true), 8000);
+      stallTimer.current = window.setTimeout(
+        () => useGame.getState().setContextLost(true, true),
+        8000,
+      );
     });
     canvas.addEventListener("webglcontextrestored", () => {
       window.clearTimeout(stallTimer.current);
       contextLostRef.current = false;
-      setContextLost(false);
-      setRestoreStalled(false);
+      useGame.getState().setContextLost(false);
       // Resume only if the tab is actually visible; a hidden tab's
       // own pause must stay until visibilitychange resumes it.
       if (!document.hidden) {
@@ -46,6 +51,7 @@ export function Game() {
       }
     });
   };
+  useEffect(() => () => window.clearTimeout(stallTimer.current), []);
   const boot = useGame((s) => s.boot);
   const region = useGame((s) => s.region);
   const phase = useGame((s) => s.phase);
@@ -174,28 +180,6 @@ export function Game() {
       >
         <World />
       </Canvas>
-      {contextLost && (
-        <div
-          role="alert"
-          aria-live="assertive"
-          className="absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-[60] flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 shadow-[inset_0_0_0_2px_var(--color-danger)]"
-        >
-          <p className="min-w-0 flex-1 font-sans text-sm text-paper">
-            {restoreStalled
-              ? "The graphics context was lost and has not come back. The watch is paused — reload to keep playing."
-              : "The graphics context was lost. The watch is paused while it recovers…"}
-          </p>
-          {restoreStalled && (
-            <button
-              type="button"
-              className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink"
-              onClick={() => window.location.reload()}
-            >
-              Reload
-            </button>
-          )}
-        </div>
-      )}
     </>
   );
 }

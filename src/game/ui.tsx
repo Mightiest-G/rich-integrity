@@ -16,6 +16,13 @@ import type { Dose, HeroId } from "./types.ts";
  *  to <body> when the clicked button unmounted or disabled itself.
  *  Land on the first live control of wherever the player now is. */
 function focusLandmark(): boolean {
+  // Round 19: a nested confirm (overwrite / start-new-run) owns focus;
+  // banner-inert rescue used to land on Menu behind the confirm.
+  const nested = document.querySelector<HTMLElement>("[data-modal-nested] button:not([disabled])");
+  if (nested && !nested.closest("[inert]") && nested.getClientRects().length > 0) {
+    nested.focus();
+    return true;
+  }
   const phase = useGame.getState().phase;
   const byPhase: Record<string, string[]> = {
     title: ["[data-continue]:not([disabled])", '[data-start-dose="trial"]:not([disabled])', "[data-title-heading]", "[data-recenter]:not([disabled])"],
@@ -25,7 +32,7 @@ function focusLandmark(): boolean {
     enemy: ["[data-recenter]", "[data-halt]"],
     qte: ["[data-qte-answer]", "[data-recenter]"],
     fieldqte: ["[data-qte-answer]"],
-    pause: ["[data-autofocus]", "[data-menu]", "[data-halt]"],
+    pause: ["[data-autofocus]:not([disabled])", "[data-menu]", "[data-halt]"],
     gameover: ["[data-retry]:not([disabled])", "[data-main-menu]"],
     success: ["[data-again]", "[data-main-menu]"],
   };
@@ -67,10 +74,26 @@ function useBannerInertFocus(inert: boolean) {
     cleanup.current?.();
     cleanup.current = null;
     elRef.current = el;
-    if (!el) return;
+    if (!el) {
+      // Round 19: banner unmounting while focused (context restored
+      // under the Reload button, notice dismissed by state) dropped
+      // focus to <body> with no rescue. Hand it to the landmark.
+      if (hadFocus.current) {
+        hadFocus.current = false;
+        requestAnimationFrame(() => {
+          const now = document.activeElement;
+          if (!now || now === document.body || !document.contains(now)) focusLandmark();
+        });
+      }
+      return;
+    }
     const onIn = () => { hadFocus.current = true; };
     const onOut = (e: FocusEvent) => {
-      if (!el.contains(e.relatedTarget as Node | null)) hadFocus.current = false;
+      // Round 19: relatedTarget null is the inert blur itself (focus
+      // forced to <body>) — clearing hadFocus there defeated the
+      // round-18 capture before the effect could rescue. Only a
+      // real move to another element clears it.
+      if (e.relatedTarget && !el.contains(e.relatedTarget as Node)) hadFocus.current = false;
     };
     el.addEventListener("focusin", onIn);
     el.addEventListener("focusout", onOut);
@@ -130,6 +153,7 @@ export function Overlay() {
           fixed offset — a wrapped assets banner overlapped the audio
           banner on narrow screens. */}
       <div className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-col items-stretch gap-2">
+        <ContextLostBanner />
         <AssetsErrorBanner />
         <AudioNoticeBanner />
       </div>
@@ -162,7 +186,7 @@ function useModal<T extends HTMLElement>(restoreSelector?: string) {
       const inBanners = nested ? [] : [...document.querySelectorAll<HTMLElement>("[data-banner] button:not([disabled])")];
       return [...inDialog, ...inBanners].filter((n) => n.getClientRects().length > 0 && !n.closest("[inert]"));
     };
-    const first = el.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0];
+    const first = el.querySelector<HTMLElement>("[data-autofocus]:not([disabled])") ?? focusables()[0]; // round 19: disabled Resume (context lost) cannot take focus
     (first ?? el).focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== "Tab") return;
@@ -230,6 +254,52 @@ function useModal<T extends HTMLElement>(restoreSelector?: string) {
   return ref;
 }
 
+/** Round 19: graphics-context loss banner, in the banner stack
+ * (round 18 rendered it in Game.tsx at the same top-center spot,
+ * covering the assets/audio banners, outside the modal Tab trap,
+ * and focusable during QTE/save-confirm). Same inert + focus rules
+ * as the other banners; wording is phase-truthful — on the title
+ * or after the run there is no watch to pause. */
+function ContextLostBanner() {
+  const contextLost = useGame((s) => s.contextLost);
+  const restoreStalled = useGame((s) => s.restoreStalled);
+  const phase = useGame((s) => s.phase);
+  const saveConfirm = useGame((s) => s.saveConfirm);
+  const bannerInert = saveConfirm !== null || phase === "qte" || phase === "fieldqte";
+  const bannerRef = useBannerInertFocus(bannerInert);
+  if (!contextLost) return null;
+  const inRun = phase !== "title" && phase !== "success" && phase !== "gameover";
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      data-banner
+      ref={bannerRef}
+      inert={bannerInert}
+      className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 shadow-[inset_0_0_0_2px_var(--color-danger)]"
+    >
+      <p className="min-w-0 flex-1 font-sans text-sm text-paper">
+        {restoreStalled
+          ? inRun
+            ? "The graphics context was lost and has not come back. The watch is paused — reload to keep playing."
+            : "The graphics context was lost and has not come back. Reload to keep playing."
+          : inRun
+            ? "The graphics context was lost. The watch is paused while it recovers…"
+            : "The graphics context was lost. Recovering…"}
+      </p>
+      {restoreStalled && (
+        <button
+          type="button"
+          className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink"
+          onClick={() => window.location.reload()}
+        >
+          Reload
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** GLB failures land here (scene sets assetsError) instead of a
  * silent blank world. Retry re-runs the asset loaders (cache cleared) and
  * re-gates Start/timer until they settle. When a critical asset failed,
@@ -250,7 +320,11 @@ function AssetsErrorBanner() {
     if (ready || phase === "title") return null;
     return (
       <div role="status" aria-live="polite" data-banner className="pointer-events-none rounded-2xl bg-ink/95 px-4 py-3 leak-ring">
-        <p className="font-sans text-sm text-paper">Reloading required models… the watch is paused.</p>
+        <p className="font-sans text-sm text-paper">
+          {phase === "success" || phase === "gameover" || phase === "talk"
+            ? "Reloading required models…"
+            : "Reloading required models… the watch is paused."}
+        </p>
       </div>
     );
   }
@@ -1203,6 +1277,7 @@ function PauseMenu() {
   const toggleQteExtended = useGame((s) => s.toggleQteExtended);
   const antidote = useGame((s) => s.useAntidote);
   const saveOpen = useGame((s) => s.saveMenu !== null);
+  const contextLost = useGame((s) => s.contextLost);
   const modalRef = useModal<HTMLDivElement>("[data-menu], [data-halt]");
   return (
     // Save/Load opens over Halted: Halted goes inert so pointer, Tab and
@@ -1210,7 +1285,9 @@ function PauseMenu() {
     <div inert={saveOpen} aria-hidden={saveOpen || undefined} className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/80 p-4" onClick={(e) => { if (e.target === e.currentTarget) resume(); }}>
       <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Halted menu" tabIndex={-1} className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-ink p-5 leak-ring">
         <h2 className="font-display text-3xl text-paper">Halted</h2>
-        <p className="mt-1 font-sans text-sm text-muted">The watch is still.</p>
+        <p className="mt-1 font-sans text-sm text-muted">
+          {contextLost ? "Graphics recovering — Resume returns when they do." : "The watch is still."}
+        </p>
         <ul className="mt-4 space-y-3">
           {HERO_ORDER.map((id) => {
             const h = party[id];
@@ -1240,7 +1317,7 @@ function PauseMenu() {
         )}
         {marks.length > 0 && <p className="mt-1 font-sans text-xs text-muted">{marks.join(" · ")}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
-          <button type="button" data-autofocus className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink" onClick={resume}>Resume</button>
+          <button type="button" data-autofocus disabled={contextLost} className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink disabled:cursor-not-allowed disabled:opacity-40" onClick={resume}>Resume</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
           <button type="button" data-antidote className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={antidote}>Use antidote ({items.antidote})</button>
           <button type="button" data-pause-save className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>

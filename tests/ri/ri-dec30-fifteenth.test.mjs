@@ -28,8 +28,8 @@ test("banners accumulate, stack below reloading banner, inert behind confirm", (
   assert.match(store, /parts\.length >= 4/);
   assert.match(ui, /flex-col items-stretch gap-2/); // round 18 stacking column replaces fixed offset
   // round 16: banners are also inert during QTE prompts
-  assert.equal((ui.match(/const bannerInert = saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte";/g) ?? []).length, 2); // round 17: named const + focus rescue
-  assert.equal((ui.match(/data-banner[\s>]/g) ?? []).length, 3);
+  assert.equal((ui.match(/const bannerInert = saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte";/g) ?? []).length, 3); // round 19: + context banner
+  assert.equal((ui.match(/data-banner[\s>]/g) ?? []).length, 4); // round 19: + context banner
 });
 
 test("R and game keys ignore Ctrl/Cmd/Alt; R held behind Save/Load", () => {

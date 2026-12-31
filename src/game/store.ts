@@ -153,6 +153,14 @@ export type GameStore = {
   /** true while a hidden tab's auto-pause is in effect (manual pause is not) */
   autoPaused: boolean;
   setTabHidden: (hidden: boolean) => void;
+  /** Round 19: WebGL context loss lives in the store so its banner
+   * stacks with the assets/audio banners, joins the modal trap, and
+   * blocks Resume — round 18 kept it local to Game.tsx, overlapping
+   * the banner column and letting Halted Resume unpause the watch
+   * onto a black canvas. */
+  contextLost: boolean;
+  restoreStalled: boolean;
+  setContextLost: (lost: boolean, stalled?: boolean) => void;
   /** critical-asset gate (party GLBs): Start, Load, game-over
    * Retry and the watch timer stay gated until every critical asset has
    * loaded or the player explicitly chooses stand-ins after a failure */
@@ -1034,6 +1042,10 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     dismissAssetsError: () => set({ assetsError: null }),
     saveNotices: [],
     autoPaused: false,
+    contextLost: false,
+    restoreStalled: false,
+    setContextLost: (lost, stalled = false) =>
+      set({ contextLost: lost, restoreStalled: lost && stalled }),
     setTabHidden: (hidden) => {
       const s = get();
       if (hidden) {
@@ -1053,7 +1065,10 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         return;
       }
       // Resume only the pause the hide caused; a manual Halt stays halted.
-      if (!s.autoPaused) return;
+      // Round 19: never resume behind the Save/Load screen or while
+      // the graphics context is still lost (context restore and
+      // visibilitychange both land here).
+      if (!s.autoPaused || s.saveMenu || s.contextLost) return;
       set({ autoPaused: false });
       if (s.phase === "pause") {
         const back = s.pausedFrom;
@@ -1580,6 +1595,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     togglePause: () => {
       const s = get();
+      // Round 19: Resume (button, backdrop click, Esc) must not
+      // unpause the watch while graphics are lost.
+      if (s.phase === "pause" && s.contextLost) return;
       if (s.phase === "pause") {
         click();
         const back = s.pausedFrom;
@@ -2263,7 +2281,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 onAudioFallback(() => {
   if (!useGame.getState().audioNotice) {
     useGame.setState({
-      audioNotice: "Some sound files could not load, so backup tones are playing instead.",
+      audioNotice: "A sound file could not load, so backup tones will cover for it.",
     });
   }
 });

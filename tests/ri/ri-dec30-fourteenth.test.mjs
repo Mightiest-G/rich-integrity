@@ -46,7 +46,7 @@ test("focus landmarks rescue BODY on phase/gate transitions", () => {
 });
 
 test("banners announce, join modal trap, restore focus after actions", () => {
-  assert.equal((ui.match(/data-banner[\s>]/g) ?? []).length, 3);
+  assert.equal((ui.match(/data-banner[\s>]/g) ?? []).length, 4); // round 19: + context banner
   assert.match(ui, /aria-live="assertive"/);
   assert.match(ui, /\[data-banner\] button:not\(\[disabled\]\)/);
   assert.match(ui, /document\.addEventListener\("keydown", onDocKey, true\);/);
