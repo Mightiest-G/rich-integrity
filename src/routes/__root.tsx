@@ -17,6 +17,7 @@ export const Route = createRootRoute({
           "A timed story RPG. Cross four regions and deliver the medicine before the pill cracks.",
       },
       { name: "theme-color", content: "#100e0c" },
+      { name: "color-scheme", content: "dark" },
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },

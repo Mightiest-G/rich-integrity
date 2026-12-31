@@ -25,7 +25,7 @@ function focusLandmark(): boolean {
     enemy: ["[data-recenter]", "[data-halt]"],
     qte: ["[data-qte-answer]", "[data-recenter]"],
     fieldqte: ["[data-qte-answer]"],
-    pause: ["[data-autofocus]"],
+    pause: ["[data-autofocus]", "[data-menu]", "[data-halt]"],
     gameover: ["[data-retry]:not([disabled])", "[data-main-menu]"],
     success: ["[data-again]", "[data-main-menu]"],
   };
@@ -54,18 +54,40 @@ function restoreFocusSoon() {
  *  Hand focus to the phase landmark (QTE answer / confirm) instead.
  *  Only rescue focus that was inside this banner; never steal. */
 function useBannerInertFocus(inert: boolean) {
-  const ref = useRef<HTMLDivElement>(null);
+  const elRef = useRef<HTMLDivElement | null>(null);
+  // Round 18: round 17 checked activeElement in an effect AFTER inert
+  // was applied — the browser had already blurred the banner button
+  // to <body>, so the rescue never fired. Track focus inside the
+  // banner as it happens; rescue only if focus was ours. Callback
+  // ref: the banner div mounts after this hook's first render (when
+  // the notice/error appears), so a mount-only effect found no node.
+  const hadFocus = useRef(false);
+  const cleanup = useRef<(() => void) | null>(null);
+  const setRef = useCallback((el: HTMLDivElement | null) => {
+    cleanup.current?.();
+    cleanup.current = null;
+    elRef.current = el;
+    if (!el) return;
+    const onIn = () => { hadFocus.current = true; };
+    const onOut = (e: FocusEvent) => {
+      if (!el.contains(e.relatedTarget as Node | null)) hadFocus.current = false;
+    };
+    el.addEventListener("focusin", onIn);
+    el.addEventListener("focusout", onOut);
+    cleanup.current = () => {
+      el.removeEventListener("focusin", onIn);
+      el.removeEventListener("focusout", onOut);
+    };
+  }, []);
   useEffect(() => {
-    if (!inert) return;
-    const cur = document.activeElement;
-    if (cur && ref.current?.contains(cur)) {
-      requestAnimationFrame(() => {
-        const now = document.activeElement;
-        if (!now || now === document.body || ref.current?.contains(now)) focusLandmark();
-      });
-    }
+    if (!inert || !hadFocus.current) return;
+    hadFocus.current = false;
+    requestAnimationFrame(() => {
+      const now = document.activeElement;
+      if (!now || now === document.body || elRef.current?.contains(now)) focusLandmark();
+    });
   }, [inert]);
-  return ref;
+  return setRef;
 }
 
 export function Overlay() {
@@ -104,8 +126,13 @@ export function Overlay() {
       {phase === "pause" && <PauseMenu />}
       {phase === "gameover" && <GameOver />}
       {phase === "success" && <Success />}
-      <AssetsErrorBanner />
-      <AudioNoticeBanner />
+      {/* Round 18: banners stack in one column instead of a fixed
+          fixed offset — a wrapped assets banner overlapped the audio
+          banner on narrow screens. */}
+      <div className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-col items-stretch gap-2">
+        <AssetsErrorBanner />
+        <AudioNoticeBanner />
+      </div>
       <SaveLoadGate />
     </div>
   );
@@ -222,7 +249,7 @@ function AssetsErrorBanner() {
     // Retry during a run re-gates the watch; say so instead of silently pausing it
     if (ready || phase === "title") return null;
     return (
-      <div role="status" aria-live="polite" data-banner className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 -translate-x-1/2 rounded-2xl bg-ink/95 px-4 py-3 leak-ring">
+      <div role="status" aria-live="polite" data-banner className="pointer-events-none rounded-2xl bg-ink/95 px-4 py-3 leak-ring">
         <p className="font-sans text-sm text-paper">Reloading required models… the watch is paused.</p>
       </div>
     );
@@ -240,7 +267,7 @@ function AssetsErrorBanner() {
       // when the prompt ends.
       ref={bannerRef}
       inert={bannerInert}
-      className="pointer-events-auto absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
+      className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">
         {gated
@@ -268,16 +295,14 @@ function AssetsErrorBanner() {
 function AudioNoticeBanner() {
   const notice = useGame((s) => s.audioNotice);
   const dismiss = useGame((s) => s.dismissAudioNotice);
-  const assetsError = useGame((s) => s.assetsError);
-  const assetsReady = useGame((s) => s.assetsReady);
   const phase = useGame((s) => s.phase);
   const saveConfirm = useGame((s) => s.saveConfirm);
-  if (!notice) return null;
-  // Round 15: the reloading-models status banner (no assetsError) also
-  // occupies the top slot; offset below it too, not just below errors.
-  const assetsBannerUp = Boolean(assetsError) || (!assetsReady && phase !== "title");
   const bannerInert = saveConfirm !== null || phase === "qte" || phase === "fieldqte";
+  // Round 18: this hook sat AFTER the early return — when a notice
+  // first appeared React threw "rendered more hooks" and crashed the
+  // overlay. Hooks first, return after.
   const bannerRef = useBannerInertFocus(bannerInert);
+  if (!notice) return null;
   return (
     <div
       role="status"
@@ -285,7 +310,7 @@ function AudioNoticeBanner() {
       data-banner
       ref={bannerRef}
       inert={bannerInert}
-      className={`pointer-events-auto absolute ${assetsBannerUp ? "top-[calc(max(1rem,env(safe-area-inset-top))+7rem)]" : "top-[max(1rem,env(safe-area-inset-top))]"} left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring`}
+      className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 leak-ring"
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">{notice}</p>
       <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={() => { dismiss(); restoreFocusSoon(); }}>

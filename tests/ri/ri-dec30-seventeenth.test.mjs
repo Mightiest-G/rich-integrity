@@ -32,7 +32,7 @@ test("R3 recenter blocked behind save menu, confirm, start confirm", () => {
 
 test("banner going inert rescues focus to the phase landmark", () => {
   assert.equal((ui.match(/useBannerInertFocus\(bannerInert\)/g) ?? []).length, 2);
-  assert.match(ui, /ref\.current\?\.contains\(cur\)/);
+  assert.match(ui, /hadFocus/); // round 18 capture-before-inert
   assert.match(ui, /focusLandmark\(\)/);
 });
 

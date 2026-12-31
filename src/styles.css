@@ -20,6 +20,10 @@
 @layer base {
   html,
   body {
+    /* Round 18 theme: declare the dark scheme so scrollbars, form
+       controls and overscroll match the ink ground instead of
+       flashing light chrome around a dark game. */
+    color-scheme: dark;
     height: 100%;
     margin: 0;
     background: var(--color-ink);
@@ -163,6 +167,12 @@
 
 .contrast .bar { box-shadow: inset 0 0 0 1px var(--color-paper); }
 .contrast .capsule { box-shadow: inset 0 0 0 2px var(--color-paper); }
+
+@media (forced-colors: active) {
+  /* box-shadow rings vanish in forced-colors mode; outlines survive */
+  .leak-ring { outline: 2px solid ButtonText; outline-offset: -2px; }
+  .toggle-btn[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -3px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .drip { animation: none !important; }

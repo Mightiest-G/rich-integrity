@@ -205,44 +205,65 @@ function precacheShell(cache) {
               return precacheOne(cache, url);
             }),
           ).then(function () {
-            // Route chunks are referenced from inside the entry bundle,
-            // not the HTML; follow one level, fail-closed like the rest.
-            var chunks = [];
-            return Promise.all(
-              urls
-                .filter(function (url) {
-                  return url.endsWith(".js");
-                })
-                .map(function (url) {
+            // Round 18 Basis: route chunks are referenced from inside
+            // the entry bundle, and the KTX2/Basis transcoder
+            // (basis_transcoder-*.js/.wasm, needed by sword.glb) is
+            // referenced only from inside the ROUTE chunk. The old
+            // one-level scan never precached it, so an offline
+            // relaunch after install-but-before-first-sword-load
+            // failed the critical gate. Follow two levels, quoted
+            // references only (a bare assets/... string in copy used
+            // to 404 and fail every install closed, Creamy round 15),
+            // fail-closed like the rest.
+            var known = {};
+            urls.forEach(function (u) { known[u] = true; });
+            var allChunks = [];
+            var frontier = urls.filter(function (u) { return u.endsWith(".js"); });
+            var scanLevel = function (level) {
+              if (level >= 2 || !frontier.length) return Promise.resolve();
+              var chunks = [];
+              return Promise.all(
+                frontier.map(function (url) {
                   return fetchTimed(url, { cache: "reload" }).then(function (r) {
                     if (!r.ok) throw new Error("precache chunk scan " + url + ": " + r.status);
                     return r.text();
                   }).then(function (js) {
-                    var cre = /assets\/[\w.-]+\.(?:js|css|wasm)/g;
+                    var cre = /["'`](?:\.?\/|\/)assets\/([\w.-]+\.(?:js|css|wasm))["'`]/g;
                     var cm;
                     while ((cm = cre.exec(js)) !== null) {
-                      var chunk = "/" + cm[0];
-                      if (urls.indexOf(chunk) === -1 && chunks.indexOf(chunk) === -1) chunks.push(chunk);
+                      var chunk = "/assets/" + cm[1];
+                      if (!known[chunk] && chunks.indexOf(chunk) === -1) chunks.push(chunk);
+                    }
+                    var ire = /import\(\s*["'`](?:\.\/)?([\w.-]+\.js)["'`]\s*\)/g;
+                    while ((cm = ire.exec(js)) !== null) {
+                      var ichunk = "/assets/" + cm[1];
+                      if (!known[ichunk] && chunks.indexOf(ichunk) === -1) chunks.push(ichunk);
                     }
                   });
                 }),
-            ).then(function () {
-              return Promise.all(
-                chunks.map(function (url) {
-                  return precacheOne(cache, url);
-                }),
               ).then(function () {
-                // Verify, don't assume: every critical entry must be
-                // readable back before this shell may claim offline.
-                var critical = ["/"].concat(urls, chunks);
                 return Promise.all(
-                  critical.map(function (url) {
-                    return cache.match(url).then(function (hit) {
-                      if (!hit) throw new Error("precache missing " + url);
-                    });
+                  chunks.map(function (url) {
+                    return precacheOne(cache, url);
                   }),
                 );
+              }).then(function () {
+                chunks.forEach(function (c) { known[c] = true; allChunks.push(c); });
+                frontier = chunks.filter(function (u) { return u.endsWith(".js"); });
+                return scanLevel(level + 1);
               });
+            };
+            return scanLevel(0).then(function () {
+              // Verify, don't assume: every critical entry must be
+              // readable back before this shell may claim offline.
+              var critical = ["/"].concat(urls, allChunks);
+              return Promise.all(
+                critical.map(function (url) {
+                  return cache.match(url).then(function (hit) {
+                    if (!hit) throw new Error("precache missing " + url);
+                  });
+                }),
+              );
             });
           });
         });
@@ -354,7 +375,15 @@ function rangeFromCache(request, cacheName, event) {
     // generation of an audio file forever after an asset bump.
     return cache.match(request.url).then(function (full) {
       if (full) return full;
-      return fetchTimed(request.url, null, 30000).then(function (res) {
+      return fetchTimed(request.url, null, 30000).catch(function () {
+        // Round 18: a timed-out range fetch rejected respondWith with
+        // a bare AbortError; answer 503 like Creamy so the audio
+        // element gets an HTTP error it can surface/retry.
+        return new Response("Offline and not downloaded yet.", {
+          status: 503,
+          headers: { "Content-Type": "text/plain" },
+        });
+      }).then(function (res) {
         if (!res.ok) return res;
         var put = cache
           .put(request.url, res.clone())
@@ -431,6 +460,11 @@ self.addEventListener("fetch", function (event) {
       return fetchTimed(request, null, 30000).then(function (response) {
         if (event.waitUntil) event.waitUntil(cachePut(cacheName, request, response));
         return response;
+      }).catch(function () {
+        return new Response("Offline and not downloaded yet.", {
+          status: 503,
+          headers: { "Content-Type": "text/plain" },
+        });
       });
     }),
   );

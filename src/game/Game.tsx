@@ -1,5 +1,5 @@
 import { Canvas } from "@react-three/fiber";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { resumeAudioAfterHidden, setBed, setMusicMuted, setSfxMuted, suspendAudioForHidden, unlockAudio } from "./audio.ts";
 import { isActivatableTarget, isNativeActivationKey, keyDown, keyUp } from "./controls.ts";
 import { skillsFor } from "./data.ts";
@@ -11,6 +11,41 @@ import { useGame } from "./store.ts";
 import type { HeroId } from "./types.ts";
 
 export function Game() {
+  // Round 18 context loss: a GPU reset / driver crash left a black
+  // canvas with the watch still running and no way back but a manual
+  // reload the player had to guess at. preventDefault allows the
+  // browser to restore the context; pause exactly like a hidden tab
+  // while it is gone, resume only that pause on restore, and offer a
+  // truthful Reload if restore never comes.
+  const [contextLost, setContextLost] = useState(false);
+  const [restoreStalled, setRestoreStalled] = useState(false);
+  const stallTimer = useRef(0);
+  const contextLostRef = useRef(false);
+  const onCanvasCreated = ({ gl }: { gl: { domElement: HTMLCanvasElement } }) => {
+    const canvas = gl.domElement;
+    canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      contextLostRef.current = true;
+      setContextLost(true);
+      setRestoreStalled(false);
+      suspendAudioForHidden();
+      useGame.getState().setTabHidden(true);
+      window.clearTimeout(stallTimer.current);
+      stallTimer.current = window.setTimeout(() => setRestoreStalled(true), 8000);
+    });
+    canvas.addEventListener("webglcontextrestored", () => {
+      window.clearTimeout(stallTimer.current);
+      contextLostRef.current = false;
+      setContextLost(false);
+      setRestoreStalled(false);
+      // Resume only if the tab is actually visible; a hidden tab's
+      // own pause must stay until visibilitychange resumes it.
+      if (!document.hidden) {
+        useGame.getState().setTabHidden(false);
+        resumeAudioAfterHidden();
+      }
+    });
+  };
   const boot = useGame((s) => s.boot);
   const region = useGame((s) => s.region);
   const phase = useGame((s) => s.phase);
@@ -31,7 +66,9 @@ export function Game() {
       if (document.hidden) {
         suspendAudioForHidden();
         useGame.getState().setTabHidden(true);
-      } else {
+      } else if (!contextLostRef.current) {
+        // Visible again but graphics still lost: stay paused until
+        // webglcontextrestored resumes (round 18).
         useGame.getState().setTabHidden(false);
         resumeAudioAfterHidden();
       }
@@ -126,14 +163,39 @@ export function Game() {
   }, []);
 
   return (
-    <Canvas
-      className="absolute inset-0 h-full w-full"
-      dpr={[1, 1.25]}
-      shadows="percentage"
-      camera={{ position: [0, 3, 10], fov: 48 }}
-      gl={{ antialias: true, powerPreference: "high-performance" }}
-    >
-      <World />
-    </Canvas>
+    <>
+      <Canvas
+        className="absolute inset-0 h-full w-full"
+        dpr={[1, 1.25]}
+        shadows="percentage"
+        camera={{ position: [0, 3, 10], fov: 48 }}
+        gl={{ antialias: true, powerPreference: "high-performance" }}
+        onCreated={onCanvasCreated}
+      >
+        <World />
+      </Canvas>
+      {contextLost && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-[60] flex w-[min(92vw,28rem)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 shadow-[inset_0_0_0_2px_var(--color-danger)]"
+        >
+          <p className="min-w-0 flex-1 font-sans text-sm text-paper">
+            {restoreStalled
+              ? "The graphics context was lost and has not come back. The watch is paused — reload to keep playing."
+              : "The graphics context was lost. The watch is paused while it recovers…"}
+          </p>
+          {restoreStalled && (
+            <button
+              type="button"
+              className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink"
+              onClick={() => window.location.reload()}
+            >
+              Reload
+            </button>
+          )}
+        </div>
+      )}
+    </>
   );
 }
