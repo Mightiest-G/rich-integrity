@@ -2142,7 +2142,11 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       // The watch runs during travel and battle — both QTE kinds included.
       // It pauses for talk and the menu (pause), and never runs before the
       // party assets have settled.
-      if (!s.assetsReady || s.autoPaused) return;
+      // Round 20: context loss in talk/title/saveMenu never auto-paused
+      // (setTabHidden only pauses run phases), so advancing talk or
+      // starting a run while graphics were lost ticked the watch blind
+      // behind a banner claiming it was paused. Gate here directly.
+      if (!s.assetsReady || s.autoPaused || s.contextLost || s.saveMenu) return;
       if (s.phase !== "explore" && s.phase !== "choose" && s.phase !== "enemy" && s.phase !== "qte" && s.phase !== "fieldqte") return;
       // Keep a full-precision clock outside the store. The store value is only
       // committed every 250ms bucket; subtracting a ~16ms frame from the stale

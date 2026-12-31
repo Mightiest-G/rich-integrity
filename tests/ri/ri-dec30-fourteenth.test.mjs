@@ -39,7 +39,7 @@ test("focus landmarks rescue BODY on phase/gate transitions", () => {
   assert.match(ui, /explore: \["\[data-victory\]", "\[data-menu\]"/);
   assert.match(ui, /gameover: \["\[data-retry\]:not\(\[disabled\]\)", "\[data-main-menu\]"\]/);
   assert.match(ui, /success: \["\[data-again\]", "\[data-main-menu\]"\]/);
-  assert.match(ui, /\[phase, assetsReady, saveMenu\]/);
+  assert.match(ui, /\[phase, assetsReady, saveMenu, contextLost\]/);
   assert.match(ui, /data-title-heading/);
   assert.match(ui, /data-retry autoFocus/);
   assert.match(ui, /data-again/);

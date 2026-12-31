@@ -32,7 +32,9 @@ function focusLandmark(): boolean {
     enemy: ["[data-recenter]", "[data-halt]"],
     qte: ["[data-qte-answer]", "[data-recenter]"],
     fieldqte: ["[data-qte-answer]"],
-    pause: ["[data-autofocus]:not([disabled])", "[data-menu]", "[data-halt]"],
+    // Round 20: Resume disabled (context lost) left no pause landmark
+    // (Menu/Halt are explore/battle-only) — fall to Save in Halted.
+    pause: ["[data-autofocus]:not([disabled])", "[data-pause-save]", "[data-menu]", "[data-halt]"],
     gameover: ["[data-retry]:not([disabled])", "[data-main-menu]"],
     success: ["[data-again]", "[data-main-menu]"],
   };
@@ -119,6 +121,7 @@ export function Overlay() {
   const contrast = useGame((s) => s.contrast);
   const assetsReady = useGame((s) => s.assetsReady);
   const saveMenu = useGame((s) => s.saveMenu);
+  const contextLost = useGame((s) => s.contextLost);
   // Round 14: phase transitions and gate open/close must not strand
   // focus on <body> (or on the title heading / game-over dialog shell
   // once a real control is available). Only rescue lost focus; never
@@ -134,7 +137,7 @@ export function Overlay() {
       if (lost) focusLandmark();
     });
     return () => cancelAnimationFrame(raf);
-  }, [phase, assetsReady, saveMenu]);
+  }, [phase, assetsReady, saveMenu, contextLost]); // round 20: Resume disabling on context loss drops focus to body
   return (
     <div className={`pointer-events-none absolute inset-0 ${contrast ? "contrast" : ""}`} data-region={region}>
       {phase === "title" && <Title />}
@@ -469,6 +472,10 @@ function Title() {
         // buttons behind the confirm do not.
         const list = panel
           ? [...panel.querySelectorAll<HTMLElement>("button:not([disabled])"), ...document.querySelectorAll<HTMLElement>("[data-banner] button:not([disabled])")]
+              // Round 20: inert banner buttons (save-confirm/QTE rules)
+              // were in the Title trap cycle; focusing inert is a no-op
+              // that swallowed Tab. Same filter as useModal.
+              .filter((n) => n.getClientRects().length > 0 && !n.closest("[inert]"))
           : [];
         if (!list.length) return;
         const i = list.indexOf(document.activeElement as HTMLElement);

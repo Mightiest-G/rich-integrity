@@ -133,7 +133,7 @@ test("QTE window: pause/resume and remounts spend only the remainder", () => {
 
 test("scene Driver freezes the sim clock while paused", () => {
   const scene = readFileSync(G("scene.tsx"), "utf8");
-  assert.match(scene, /if \(useGame\.getState\(\)\.phase !== "pause"\) \{\s+sim\.clock = advanceClock/);
+  assert.match(scene, /if \(useGame\.getState\(\)\.phase !== "pause" && !useGame\.getState\(\)\.contextLost\) \{\s+sim\.clock = advanceClock/);
   const store = readFileSync(G("store.ts"), "utf8");
   assert.match(store, /function clearWallTimers\(\)/);
   assert.match(store, /if \(back === "enemy" && !holdDone\)/);

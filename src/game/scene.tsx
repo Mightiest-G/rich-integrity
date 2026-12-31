@@ -4621,7 +4621,10 @@ function Driver() {
     // Pause freezes the sim clock (and its timers with it): Pusher's
     // combo string, act clips and FX hold mid-pose and resume where
     // they stopped, instead of the remaining cuts being cancelled.
-    if (useGame.getState().phase !== "pause") {
+    // Round 20: freeze sim clock/timers while context is lost too —
+    // talk/title loss never entered pause, so combo/QTE sim timers
+    // fired unseen behind the banner.
+    if (useGame.getState().phase !== "pause" && !useGame.getState().contextLost) {
       sim.clock = advanceClock(sim.clock, Math.min(delta, 0.25) * sim.timeScale);
       tickSimTimers();
     }
@@ -4669,7 +4672,7 @@ function Driver() {
     // nothing for a hidden tab or the first frame after a pause, so a
     // backgrounded resume never dumps its gap on the player.
     s.tick(watchDelta(delta, { hidden: document.hidden, wasPaused: wasPaused.current }));
-    wasPaused.current = s.phase === "pause" || s.autoPaused;
+    wasPaused.current = s.phase === "pause" || s.autoPaused || s.contextLost;
     if (s.phase !== "pause") {
       let gx = 0;
       let gy = 0;
@@ -4687,7 +4690,7 @@ function Driver() {
       }
       if (lookJoy.x || lookJoy.y || gx || gy) orbitBy(-(lookJoy.x + gx) * 2.15 * dt, (lookJoy.y - gy) * 1.35 * dt);
     }
-    if (s.phase === "explore") {
+    if (s.phase === "explore" && !s.contextLost) {
       const steer = steerAxis();
       const throttle = throttleAxis();
       consumeTaps();
