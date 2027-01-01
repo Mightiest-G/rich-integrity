@@ -32,7 +32,7 @@ test("store: entry + gameplay actions gated, DOM exits kept", () => {
   assert.match(store, /function commit[\s\S]{0,300}if \(s\.contextLost\) return;/);
   assert.match(store, /if \(s\.contextLost && s\.phase !== "pause"\) return;/); // potion/antidote: Halted menu may dose
   assert.match(store, /if \(lost\) regroupHold\.cancel\(\);/);
-  assert.match(store, /if \(get\(\)\.contextLost\) \{ later\(intro, 800\); return; \}/);
+  assert.match(store, /uiLater\(intro, 800\)/);
   // exits kept: pause entry, save, title not context-gated
   assert.match(store, /if \(s\.phase === "pause" && s\.contextLost\) return;/);
   assert.doesNotMatch(store, /toTitle:[\s\S]{0,120}contextLost/);
@@ -59,7 +59,7 @@ test("UI: entry/talk/QTE/load disabled, banner truthful + Reload reachable in QT
   assert.match(ui, /data-retry autoFocus aria-describedby=\{[^}]+\} disabled=\{!assetsReady \|\| contextLost\}/);
   assert.match(ui, /data-again aria-describedby=\{[^}]+\} disabled=\{contextLost\}/);
   assert.match(ui, /disabled=\{!saves\.auto \|\| !assetsReady \|\| contextLost\}/);
-  assert.match(ui, /controls are held/);
+  assert.match(ui, /controls held/);
   assert.match(ui, /Starting is held/);
   assert.match(ui, /data-context-reload/);
   const banner = ui.slice(ui.indexOf("function ContextLostBanner"), ui.indexOf("function AssetsErrorBanner"));

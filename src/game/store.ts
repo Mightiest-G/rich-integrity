@@ -188,6 +188,7 @@ export type GameStore = {
   talkIndex: number;
   afterTalk: "explore" | "success" | null;
   toast: string | null;
+  toastSeq: number;
   fighters: Fighter[];
   queue: string[];
   encounterId: string | null;
@@ -503,7 +504,9 @@ export const useGame = create<GameStore>((set, get) => {
   }
 
   function note(text: string) {
-    set({ toast: text });
+    // Round 24: identical repeat toast ("Nothing here." twice)
+    // never re-armed expiry — seq makes each note a new toast.
+    set((s) => ({ toast: text, toastSeq: s.toastSeq + 1 }));
   }
 
   function living(fs: Fighter[], side?: Fighter["side"]) {
@@ -1197,6 +1200,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     talkIndex: 0,
     afterTalk: null,
     toast: null,
+    toastSeq: 0,
     fighters: [],
     queue: [],
     encounterId: null,
@@ -1420,15 +1424,18 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       const intro = () => {
         // Round 21: context loss inside the window defers the intro
         // instead of opening talk blind (or eating it entirely).
-        if (get().contextLost) { later(intro, 800); return; }
-        // Stale-timer guard: a load/title/pause inside the 1.6 s window
-        // must not have the intro talk forced over it.
+        if (get().flags.intro || get().region !== "forest") return;
+        if (get().phase === "title" || get().phase === "gameover" || get().phase === "success") return;
+        // Round 24: pause/save/battle in the window ate the intro
+        // (and pause cancelled its later() timer). Defer like
+        // region talk; uiLater survives clearWallTimers.
+        if (get().contextLost || get().saveMenu || get().phase !== "explore") { uiLater(intro, 800); return; }
         if (get().phase === "explore" && get().region === "forest" && !get().flags.intro && !get().saveMenu) {
           set({ flags: { ...get().flags, intro: true } });
           say(TALKS.forest);
         }
       };
-      later(intro, 1600);
+      uiLater(intro, 1600);
     },
 
     // Title -> Continue opens the save/load screen (load path) instead of loading at once.
@@ -2451,8 +2458,13 @@ export function tryExit() {
     // the region talk forever (flag unset, no re-trigger) — defer
     // like the forest intro instead of dropping it.
     if (st.region !== next) return;
-    if (st.contextLost || st.saveMenu || st.phase === "pause") { later(regionTalk, 800); return; }
-    if (st.phase !== "explore") return;
+    // Round 24: battle/talk starting in the window ate the talk
+    // forever (phase !== explore returned, flag unset, no
+    // re-trigger). Defer until back in explore; only terminal /
+    // title phases drop it. uiLater below: pause clearWallTimers
+    // cancelled the old later() timer before defer could run.
+    if (st.phase === "title" || st.phase === "gameover" || st.phase === "success") return;
+    if (st.contextLost || st.saveMenu || st.phase !== "explore") { uiLater(regionTalk, 800); return; }
     const flags = { ...useGame.getState().flags };
     if (next === "pond" && !flags.pondTalk) {
       flags.pondTalk = true;
@@ -2468,7 +2480,7 @@ export function tryExit() {
       useGame.setState({ phase: "talk", talk: TALKS.castle, talkIndex: 0, afterTalk: "explore" });
     }
   };
-  later(regionTalk, 600);
+  uiLater(regionTalk, 600);
 }
 
 function startEncounter(id: string) {
@@ -2536,15 +2548,16 @@ export { TRIAL_MS, FULL_MS };
 // (they used to be cleared by timers that clearTimers() cancelled).
 let toastTimer = 0;
 useGame.subscribe((s, prev) => {
-  if (s.toast && s.toast !== prev.toast) {
+  if (s.toast && (s.toast !== prev.toast || s.toastSeq !== prev.toastSeq)) {
     window.clearTimeout(toastTimer);
     const text = s.toast;
+    const seq = s.toastSeq;
     const expire = () => {
       const st = useGame.getState();
-      if (st.toast !== text) return;
+      if (st.toast !== text || st.toastSeq !== seq) return;
       // The pause menu shows the toast (potion result); don't expire it
       // unseen under the menu.
-      if (st.phase === "pause" || st.contextLost || st.saveMenu) { // round 23: + Save/Load overlay
+      if (st.phase === "pause" || st.contextLost || st.saveMenu || (typeof document !== "undefined" && document.hidden)) { // round 24: + hidden tab
         toastTimer = window.setTimeout(expire, 2600);
         return;
       }

@@ -22,7 +22,7 @@ test("context loss pauses, banner truthful, restore resumes only own pause", () 
   assert.match(game, /webglcontextrestored/);
   assert.match(game, /setTabHidden\(true\)/);
   assert.match(ui, /restoreStalled/); // round 19: store/ui
-  assert.match(ui, /graphics context was lost/); // round 19: banner moved to ui stack
+  assert.match(ui, /Graphics lost/); // round 19: banner moved to ui stack
   // visibility resume must not unpause while context still lost
   assert.match(game, /else if \(!contextLostRef\.current\)/);
 });

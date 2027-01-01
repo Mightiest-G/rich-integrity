@@ -37,9 +37,9 @@ test("victory/talk focus + dismiss held blind, refocus on restore", () => {
 test("floats/toast expiry deferred, reload warning, tag round23", async () => {
   assert.match(store, /const expireFloat = \(\) => \{/);
   assert.match(store, /if \(st\.contextLost \|\| st\.saveMenu \|\| st\.phase === "pause"\) \{ uiLater\(expireFloat, 1100\); return; \}/);
-  assert.match(store, /st\.phase === "pause" \|\| st\.contextLost \|\| st\.saveMenu/);
+  assert.match(store, /st\.phase === "pause" \|\| st\.contextLost \|\| st\.saveMenu \|\| \(typeof document/);
   assert.equal((ui.match(/Reloading restarts from your last save\./g) ?? []).length, 2);
   assert.match(ui, /data-context-reload\s+aria-describedby="ri-context-reason"/);
   const { BUILD_TAG } = await import("../../src/game/build.ts");
-  assert.equal(BUILD_TAG, "round23");
+  assert.equal(BUILD_TAG, "round24");
 });

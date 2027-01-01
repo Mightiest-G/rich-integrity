@@ -67,6 +67,14 @@ function focusLandmark(): boolean {
       return true;
     }
   }
+  // Round 24 focus fallback: phase lists can all be disabled/inert
+  // (e.g. every explore affordance held while graphics recover, or
+  // a phase with no listed landmark) and rescue reported failure,
+  // stranding focus on <body>. Last resort: first live, visible,
+  // non-inert button outside the banner stack.
+  const any = [...document.querySelectorAll<HTMLElement>("button:not([disabled]), [href]")]
+    .find((n) => !n.closest("[inert]") && !n.closest("[data-banner]") && n.getClientRects().length > 0);
+  if (any) { any.focus(); return true; }
   return false;
 }
 
@@ -177,7 +185,7 @@ export function Overlay() {
       {/* Round 18: banners stack in one column instead of a fixed
           fixed offset — a wrapped assets banner overlapped the audio
           banner on narrow screens. */}
-      <div className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-col items-stretch gap-2">
+      <div className="pointer-events-none absolute top-[max(1rem,env(safe-area-inset-top))] left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[min(92vw,28rem)] -translate-x-1/2 flex-col items-stretch gap-2 overflow-y-auto">
         <ContextLostBanner />
         <AssetsErrorBanner />
         <AudioNoticeBanner />
@@ -314,11 +322,11 @@ function ContextLostBanner() {
       <p id="ri-context-reason" className="min-w-0 flex-1 font-sans text-sm text-paper">
         {restoreStalled
           ? inRun
-            ? "The graphics context was lost and has not come back. The watch is paused and controls are held — reload to keep playing. Reloading restarts from your last save."
-            : "The graphics context was lost and has not come back. Starting is held — reload to keep playing. Reloading restarts from your last save."
+            ? "Graphics lost and not back. Watch paused, controls held — reload to keep playing. Reloading restarts from your last save."
+            : "Graphics lost and not back. Starting is held — reload to keep playing. Reloading restarts from your last save."
           : inRun
-            ? "The graphics context was lost. The watch is paused and controls are held while it recovers…"
-            : "The graphics context was lost. Starting is held while it recovers…"}
+            ? "Graphics lost. Watch paused, controls held while it recovers…"
+            : "Graphics lost. Starting is held while it recovers…"}
       </p>
       {restoreStalled && (
         <button
@@ -581,6 +589,7 @@ function Title() {
           type="button"
           aria-pressed={qteExtended}
           disabled={!!confirmDose}
+          aria-describedby={confirmDose ? "ri-start-confirm-reason" : undefined}
           className="toggle-btn min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleQteExtended}
         >
@@ -590,6 +599,7 @@ function Title() {
           type="button"
           aria-pressed={!musicMuted}
           disabled={!!confirmDose}
+          aria-describedby={confirmDose ? "ri-start-confirm-reason" : undefined}
           className="toggle-btn min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleMusicMute}
         >
@@ -599,6 +609,7 @@ function Title() {
           type="button"
           aria-pressed={!sfxMuted}
           disabled={!!confirmDose}
+          aria-describedby={confirmDose ? "ri-start-confirm-reason" : undefined}
           className="toggle-btn min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleSfxMute}
         >
@@ -608,6 +619,7 @@ function Title() {
           type="button"
           aria-pressed={contrastOn}
           disabled={!!confirmDose}
+          aria-describedby={confirmDose ? "ri-start-confirm-reason" : undefined}
           className="toggle-btn min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40"
           onClick={toggleContrast}
         >
@@ -624,8 +636,8 @@ function Title() {
           className="pointer-events-auto mt-4 max-w-md rounded-2xl bg-ink/95 px-4 py-3 ring-2 ring-paper"
         >
           <p className="font-display text-xl text-paper">Start a new run?</p>
-          <p className="font-sans text-sm text-muted">
-            The autosave will be replaced by the new {confirmDose === "full" ? "full three hundred" : "20-minute trial"} run.
+          <p id="ri-start-confirm-reason" className="font-sans text-sm text-muted">
+            Finish this choice first — settings are held. The autosave will be replaced by the new {confirmDose === "full" ? "full three hundred" : "20-minute trial"} run.
             Manual slots stay.
           </p>
           <div className="mt-3 flex gap-2">
@@ -709,6 +721,7 @@ function Hud() {
   const phase = useGame((s) => s.phase);
   const antidote = useGame((s) => s.useAntidote);
   const antidotes = useGame((s) => s.items.antidote);
+  const contextLost = useGame((s) => s.contextLost); // round 24 affordance reasons
   const [hint, setHint] = useState<string | null>(null);
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -753,12 +766,12 @@ function Hud() {
         <p data-objective className="rounded-2xl bg-ink/75 px-3 py-1.5 font-sans text-sm leading-snug text-paper">{objective(region, flags, defeated)}</p>
         {phase === "explore" && (
           <div className="mt-3 flex flex-wrap gap-2">
-            <button type="button" data-menu className="pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-full bg-ink/80 px-3 text-paper leak-ring" onClick={pause}>
+            <button type="button" data-menu disabled={contextLost} aria-describedby={contextLost ? "ri-context-reason" : undefined} className="pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-full bg-ink/80 px-3 text-paper leak-ring disabled:opacity-40" onClick={pause}>
               <Pause className="size-4" /> Menu
             </button>
             {/* Round 9: antidote usable in explore, not only battle/pause.
                 Poison now carries out of battle on the party. */}
-            <button type="button" data-antidote-explore className="pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-ink/80 px-3 font-sans text-sm text-paper leak-ring" onClick={antidote}>
+            <button type="button" data-antidote-explore disabled={contextLost || antidotes <= 0} aria-label={antidotes <= 0 ? "Antidote, none left" : undefined} aria-describedby={contextLost ? "ri-context-reason" : undefined} className="pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-ink/80 px-3 font-sans text-sm text-paper leak-ring disabled:opacity-40" onClick={antidote}>
               Antidote {antidotes}
             </button>
           </div>
@@ -861,10 +874,10 @@ function ExploreControls({ hint }: { hint: string | null }) {
         <span className="pointer-events-none font-sans text-[10px] tracking-[0.18em] text-paper/80 uppercase">Move</span>
       </div>
       <div className="pointer-events-auto absolute right-3 bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] flex flex-col gap-2 md:hidden">
-        <button type="button" className="min-h-12 min-w-16 rounded-full bg-ink/80 px-4 font-sans text-paper leak-ring" onClick={interact}>
+        <button type="button" data-use disabled={contextLost} aria-describedby={contextLost ? "ri-context-reason" : undefined} className="min-h-12 min-w-16 rounded-full bg-ink/80 px-4 font-sans text-paper leak-ring disabled:opacity-40" onClick={interact}>
           Use
         </button>
-        <button type="button" className="min-h-12 min-w-16 rounded-full bg-ink/80 px-4 font-sans text-paper leak-ring" onClick={fire}>
+        <button type="button" data-fire disabled={contextLost} aria-describedby={contextLost ? "ri-context-reason" : undefined} className="min-h-12 min-w-16 rounded-full bg-ink/80 px-4 font-sans text-paper leak-ring disabled:opacity-40" onClick={fire}>
           Fire
         </button>
       </div>
@@ -976,7 +989,10 @@ function Talk() {
     const prev = document.activeElement as HTMLElement | null;
     return () => {
       const cur = document.activeElement;
-      if (prev && prev !== document.body && document.contains(prev) && (cur === document.body || !document.contains(cur))) prev.focus();
+      // Round 24: prev may have disabled/unmounted/inerted during
+      // talk — focusing it was a no-op stranding focus on <body>.
+      if (prev && prev !== document.body && document.contains(prev) && !(prev as HTMLButtonElement).disabled && !prev.closest("[inert]") && (cur === document.body || !document.contains(cur))) prev.focus();
+      else if (cur === document.body || !document.contains(cur)) focusLandmark();
     };
   }, []);
   useEffect(() => {
@@ -1179,11 +1195,11 @@ function Actions() {
         </svg>
       </div>
       <div className="flex w-36 flex-col gap-2 md:w-56">
-        <button type="button" data-dose className={`${side} bg-paper text-ink`} onClick={dose}>
+        <button type="button" data-dose disabled={potions <= 0} aria-label={potions <= 0 ? "Dose, no potions left" : undefined} className={`${side} bg-paper text-ink disabled:opacity-40`} onClick={dose}>
           <span className="inline-flex items-center gap-2"><FlaskConical className="size-4" /> Dose {potions}</span>
           <span className="text-[11px] text-ink/70"><span className="hidden md:inline">Q · </span>Y on pad</span>
         </button>
-        <button type="button" data-antidote className={`${side} text-paper leak-ring`} onClick={antidote}>
+        <button type="button" data-antidote disabled={antidotes <= 0} aria-label={antidotes <= 0 ? "Antidote, none left" : undefined} className={`${side} text-paper leak-ring disabled:opacity-40`} onClick={antidote}>
           <span>Antidote {antidotes}</span>
           <span className="text-[11px] text-muted">clears poison</span>
         </button>
@@ -1384,8 +1400,8 @@ function PauseMenu() {
         {marks.length > 0 && <p className="mt-1 font-sans text-xs text-muted">{marks.join(" · ")}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
           <button type="button" data-autofocus aria-describedby={contextLost ? "ri-resume-reason" : undefined} disabled={contextLost} className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink disabled:cursor-not-allowed disabled:opacity-40" onClick={resume}>Resume</button>
-          <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
-          <button type="button" data-antidote className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={antidote}>Use antidote ({items.antidote})</button>
+          <button type="button" disabled={items.potion <= 0} aria-label={items.potion <= 0 ? "Use dose, no potions left" : undefined} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring disabled:opacity-40" onClick={potion}>Use dose ({items.potion})</button>
+          <button type="button" data-antidote disabled={items.antidote <= 0} aria-label={items.antidote <= 0 ? "Use antidote, none left" : undefined} className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring disabled:opacity-40" onClick={antidote}>Use antidote ({items.antidote})</button>
           <button type="button" data-pause-save className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
           <button type="button" aria-pressed={hi} className="toggle-btn min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={contrast}>Contrast</button>
           <button type="button" aria-pressed={!musicMuted} className="toggle-btn min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={toggleMusicMute}>Music</button>
@@ -1468,9 +1484,13 @@ function SaveLoad() {
         <h2 className="text-center font-display text-3xl text-paper">Save / Load</h2>
         {canSave && <p className="mt-1 text-center font-sans text-sm text-muted">Current run · {REGION_META[region].name} · {formatTime(remaining)} left</p>}
         <p className="text-center font-sans text-xs text-muted">Back / B / Start / Esc · {canSave ? "returns to Halted" : "returns to Title"}</p>
-        {(contextLost || !assetsReady) && (
+        {(contextLost || !assetsReady || !saves.auto || !saves.slots[sel]) && (
           <p id="ri-load-reason" role="status" className="mt-1 text-center font-sans text-sm text-paper">
-            {contextLost ? "Loading is held while graphics recover. Saving still works." : "Loading is held while models load. Saving still works."}
+            {[
+              contextLost ? "Loading is held while graphics recover. Saving still works." : !assetsReady ? "Loading is held while models load. Saving still works." : null,
+              !saves.auto ? "Autosave is empty — nothing to load there." : null,
+              !saves.slots[sel] ? `Slot ${sel + 1} is empty — nothing to load there.` : null,
+            ].filter(Boolean).join(" ")}
           </p>
         )}
         {/* Round 15: "Saved under the watch." landed in the toast behind
@@ -1489,7 +1509,7 @@ function SaveLoad() {
             <SlotBody sv={saves.auto} />
             <p className="font-sans text-[11px] text-muted">Load only · written at region entrances and at the start checkpoint · a manual Save cannot overwrite this row</p>
           </div>
-          <button type="button" data-load-auto aria-describedby={contextLost || !assetsReady ? "ri-load-reason" : undefined} className={`${btn} bg-paper text-ink`} disabled={!saves.auto || !assetsReady || contextLost} onClick={() => loadIt("auto")}>Load</button>
+          <button type="button" data-load-auto aria-label={!saves.auto ? "Load autosave, empty — nothing to load" : undefined} aria-describedby={!saves.auto || contextLost || !assetsReady ? "ri-load-reason" : undefined} className={`${btn} bg-paper text-ink`} disabled={!saves.auto || !assetsReady || contextLost} onClick={() => loadIt("auto")}>Load</button>
         </div>
         <div inert={confirm !== null} className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
           {saves.slots.map((sv, i) => (
@@ -1507,7 +1527,7 @@ function SaveLoad() {
           ))}
         </div>
         <div inert={confirm !== null} className="mt-4 flex flex-wrap justify-center gap-2">
-          <button type="button" data-load-slot aria-describedby={contextLost || !assetsReady ? "ri-load-reason" : undefined} className={`${btn} text-paper leak-ring`} disabled={!saves.slots[sel] || !assetsReady || contextLost} onClick={() => loadIt(sel as SaveWhere)}>Load slot {sel + 1}</button>
+          <button type="button" data-load-slot aria-label={!saves.slots[sel] ? `Load slot ${sel + 1}, empty — nothing to load` : undefined} aria-describedby={!saves.slots[sel] || contextLost || !assetsReady ? "ri-load-reason" : undefined} className={`${btn} text-paper leak-ring`} disabled={!saves.slots[sel] || !assetsReady || contextLost} onClick={() => loadIt(sel as SaveWhere)}>Load slot {sel + 1}</button>
           {canSave && (
             <button type="button" data-save-slot className={`${btn} bg-paper text-ink`} onClick={() => requestSave(sel)}>Save to slot {sel + 1}</button>
           )}
