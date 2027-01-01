@@ -48,3 +48,9 @@ test("tag round26 in build, README, notes", async () => {
   assert.ok(read("docs/RELEASE_NOTES.md").includes("round26"));
   assert.ok(read("README.md").includes("round26"));
 });
+
+test("esmeralda v3 rigged idle wired", () => {
+  const scene = read("src/game/scene.tsx");
+  assert.match(scene, /esmeralda\.glb\?v=3/);
+  assert.match(scene, /actions\.Idle/);
+});

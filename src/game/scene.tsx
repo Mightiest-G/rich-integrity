@@ -88,7 +88,7 @@ const GUN_URL = "/models/gun.glb?v=1";
 const SWORD_URL = "/models/sword.glb?v=4";
 /** first-fight enemy model (the imps); gated like the party, see assetGate.ts */
 const IMP_URL = "/models/squirrel.glb?v=3";
-const ESMERALDA_URL = "/models/esmeralda.glb?v=2";
+const ESMERALDA_URL = "/models/esmeralda.glb?v=3";
 const WALTER_URL = "/models/walter.glb?v=2";
 const PARTY_GLB = [WARDEN_URL, PUSHER_URL, TRIPPY_V2_URL, GUN_URL, SWORD_URL, IMP_URL] as const;
 /** critical assets behind the Start/timer gate, one probe each */
@@ -925,11 +925,12 @@ function WalterDelivered() {
 function EsmeraldaModel() {
   const gltf = useModel(ESMERALDA_URL);
   const model = useMemo(() => {
-    const clone = gltf.scene.clone(true);
+    const clone = cloneSkeleton(gltf.scene) as THREE.Group;
     clone.traverse((o) => {
       if (!(o instanceof THREE.Mesh)) return;
       o.castShadow = true;
       o.receiveShadow = true;
+      o.frustumCulled = false;
       fixBlendMaterials(o);
       singlePass(o);
       const mats = Array.isArray(o.material) ? o.material : [o.material];
@@ -941,6 +942,14 @@ function EsmeraldaModel() {
     });
     return clone;
   }, [gltf.scene]);
+  const { actions } = useAnimations(gltf.animations, model);
+  useEffect(() => {
+    const idle = actions.Idle ?? Object.values(actions)[0];
+    idle?.reset().fadeIn(0.3).play();
+    return () => {
+      idle?.fadeOut(0.2);
+    };
+  }, [actions]);
   return <primitive object={model} />;
 }
 
