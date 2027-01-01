@@ -26,7 +26,7 @@ test("SW navigation and precache fetches are time-bounded", () => {
 });
 
 test("R3 recenter blocked behind save menu, confirm, start confirm", () => {
-  assert.match(pad, /PAD\.R3 && !s\.saveMenu && s\.saveConfirm === null/);
+  assert.match(pad, /PAD\.R3 && !s\.contextLost && !s\.saveMenu && s\.saveConfirm === null/); // round 21 adds context gate
   assert.match(pad, /document\.querySelector\("\[data-start-confirm\]"\)/);
 });
 

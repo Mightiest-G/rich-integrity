@@ -120,6 +120,12 @@ export function Game() {
       // that is the talk-advance path below, and it must not double-fire
       // with the dialogue button's own click.
       if (isNativeActivationKey(e.code) && isActivatableTarget(e.target)) return;
+      // Round 21: gameplay keys held while graphics are lost (talk/
+      // QTE/battle/explore acted blind behind the paused banner).
+      // Escape stays live to open Halted; native activation above
+      // keeps banner Reload / DOM menu buttons pressable, and the
+      // store gates their gameplay actions themselves.
+      if (s.contextLost && e.code !== "Escape") return;
       if (e.code === "Space") e.preventDefault(); // stop page scroll; talk advance below
       // Digits 1-9: battle ring/QTE use 1-4, but spell lists run to
       // 6+ at high level and 5-9 were dead keys there.

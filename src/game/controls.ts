@@ -73,6 +73,8 @@ export function createHold(opts: {
 /** What a battle/menu control needs from the store. */
 export type ControlTarget = {
   phase: Phase;
+  /** Round 21: gameplay keys/pad held while graphics context lost. */
+  contextLost?: boolean;
   spellOpen: boolean;
   saveMenu: "title" | "halted" | null;
   saveConfirm: number | null;
@@ -100,8 +102,8 @@ export type ControlTarget = {
   fire: () => void;
 };
 
-export function canAct(s: Pick<ControlTarget, "phase" | "spellOpen" | "saveMenu">): boolean {
-  return s.phase === "choose" && !s.spellOpen && !s.saveMenu;
+export function canAct(s: Pick<ControlTarget, "phase" | "spellOpen" | "saveMenu" | "contextLost">): boolean {
+  return s.phase === "choose" && !s.spellOpen && !s.saveMenu && !s.contextLost;
 }
 
 /** Esc / Start / B as "back": close the overwrite confirm, then the save
@@ -207,7 +209,7 @@ export function padDown(button: number, s: ControlTarget): void {
     if (s.phase === "choose" && s.spellOpen) s.closeSpells();
     return;
   }
-  if (s.saveMenu) return;
+  if (s.saveMenu || s.contextLost) return; // round 21: START/B menu-back above stay live as exits
   // Spells list (GM review F1): D-pad up/down moves the focus, A casts the focused spell, B backs out.
   if (s.phase === "choose" && s.spellOpen) {
     if (button === PAD.DOWN || button === PAD.RIGHT) s.moveSpellFocus(1);

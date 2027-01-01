@@ -54,7 +54,7 @@ test("context listeners bound once per canvas; stall timer cleaned", () => {
 
 test("wording phase-truthful: context, reloading, audio notice", () => {
   assert.match(ui, /const inRun = phase !== "title"/);
-  assert.match(ui, /Reload to keep playing\."/);
+  assert.match(ui, /reload to keep playing\."/);
   assert.match(ui, /phase === "success" \|\| phase === "gameover" \|\| phase === "talk"/);
   assert.match(store, /backup tones will cover for it/);
   assert.doesNotMatch(store, /backup tones are playing instead/);

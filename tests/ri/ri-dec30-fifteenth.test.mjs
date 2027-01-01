@@ -28,12 +28,13 @@ test("banners accumulate, stack below reloading banner, inert behind confirm", (
   assert.match(store, /parts\.length >= 4/);
   assert.match(ui, /flex-col items-stretch gap-2/); // round 18 stacking column replaces fixed offset
   // round 16: banners are also inert during QTE prompts
-  assert.equal((ui.match(/const bannerInert = saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte";/g) ?? []).length, 3); // round 19: + context banner
+  assert.equal((ui.match(/const bannerInert = saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte";/g) ?? []).length, 2); // round 21: context banner exempt (Reload is the QTE exit)
+  assert.equal((ui.match(/const bannerInert = saveConfirm !== null;/g) ?? []).length, 1); // round 21 context banner
   assert.equal((ui.match(/data-banner[\s>]/g) ?? []).length, 4); // round 19: + context banner
 });
 
 test("R and game keys ignore Ctrl/Cmd/Alt; R held behind Save/Load", () => {
-  assert.match(scene, /if \(e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey\) return;\s+const st = useGame\.getState\(\);\s+if \(st\.saveMenu\) return;/);
+  assert.match(scene, /if \(e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey\) return;\s+const st = useGame\.getState\(\);\s+if \(st\.saveMenu \|\| st\.contextLost\) return;/); // round 21: R held blind
   assert.match(game, /if \(e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey\) return;/);
   assert.match(scene, /p === "choose" \|\| p === "enemy" \|\| p === "qte" \|\| p === "fieldqte"\)\) recenterOrbit/);
 });

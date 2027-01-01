@@ -947,6 +947,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
    *  before the chain QTE / next turn; the menu stays closed meanwhile. */
   function commit(mut: (fs: Fighter[], me: Fighter) => void | number, chainable = true) {
     const s = get();
+    // Round 21: battle commits are gameplay input — held while the
+    // graphics context is lost (banner says the watch is paused).
+    if (s.contextLost) return;
     const me0 = current(s);
     if (!me0 || s.phase !== "choose" || me0.side !== "party") return;
     const fs = s.fighters.map((f) => ({ ...f, buffs: f.buffs.map((b) => ({ ...b })) }));
@@ -1044,8 +1047,12 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     autoPaused: false,
     contextLost: false,
     restoreStalled: false,
-    setContextLost: (lost, stalled = false) =>
-      set({ contextLost: lost, restoreStalled: lost && stalled }),
+    setContextLost: (lost, stalled = false) => {
+      // Round 21: a regroup hold started before the loss must not
+      // fire blind on its wall-clock timer while graphics are gone.
+      if (lost) regroupHold.cancel();
+      set({ contextLost: lost, restoreStalled: lost && stalled });
+    },
     setTabHidden: (hidden) => {
       const s = get();
       if (hidden) {
@@ -1261,7 +1268,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     },
     cancelSaveConfirm: () => set({ saveConfirm: null }),
     loadFrom: (where) => {
-      if (!get().assetsReady) return; // same gate as Start: no loading into a half-loaded world
+      if (!get().assetsReady || get().contextLost) return; // same gate as Start: no loading into a half-loaded/black world
       const { save, issues, present } = readAtDetailed(where);
       if (!save) {
         if (present) set({ saveNotices: saveNotices() });
@@ -1283,12 +1290,14 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       });
     },
     setRingFocus: (i) => {
+      if (get().contextLost) return; // round 21: ring focus held blind
       const n = ((Math.round(i) % RING.length) + RING.length) % RING.length;
       if (RING[n] !== "regroup") regroupHold.end("pad");
       set({ ringFocus: n });
     },
     cycleTarget: (dir) => {
       const s = get();
+      if (s.contextLost) return;
       const foes = s.fighters.filter((f) => f.side === "enemy" && f.vigor > 0);
       if (!foes.length) return;
       const i = foes.findIndex((f) => f.id === s.targetId);
@@ -1297,7 +1306,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     },
     holdRegroupStart: (src) => {
       const s = get();
-      if (s.phase !== "choose" || s.spellOpen || s.saveMenu) return;
+      if (s.phase !== "choose" || s.spellOpen || s.saveMenu || s.contextLost) return;
       regroupHold.start(src);
     },
     holdRegroupEnd: (src) => regroupHold.end(src),
@@ -1305,7 +1314,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     start: (dose) => {
       // No loading gate meant Start could begin (and the watch tick) while
       // the party GLBs were still streaming in.
-      if (!get().assetsReady) return;
+      if (!get().assetsReady || get().contextLost) return; // round 21: no run entry while graphics lost
       click();
       clearTimers();
       holdDone = null;
@@ -1361,14 +1370,18 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         spellFocus: 0,
       });
       checkpoint(true);
-      later(() => {
+      const intro = () => {
+        // Round 21: context loss inside the window defers the intro
+        // instead of opening talk blind (or eating it entirely).
+        if (get().contextLost) { later(intro, 800); return; }
         // Stale-timer guard: a load/title/pause inside the 1.6 s window
         // must not have the intro talk forced over it.
         if (get().phase === "explore" && get().region === "forest" && !get().flags.intro && !get().saveMenu) {
           set({ flags: { ...get().flags, intro: true } });
           say(TALKS.forest);
         }
-      }, 1600);
+      };
+      later(intro, 1600);
     },
 
     // Title -> Continue opens the save/load screen (load path) instead of loading at once.
@@ -1379,7 +1392,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     advanceTalk: () => {
       const s = get();
-      if (s.phase !== "talk") return;
+      if (s.phase !== "talk" || s.contextLost) return; // round 21: dialogue held blind
       click();
       if (s.talkIndex < s.talk.length - 1) {
         set({ talkIndex: s.talkIndex + 1 });
@@ -1391,7 +1404,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     interact: () => {
       const s = get();
-      if (s.phase !== "explore") return;
+      if (s.phase !== "explore" || s.contextLost) return;
       for (const enc of ENCOUNTERS[s.region]) if (GUARDS.has(enc.id) && tryGuardEncounter(enc.id, 4.5)) return;
       const spot = nearestSpot(s);
       if (!spot) {
@@ -1580,7 +1593,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     fire: () => {
       const s = get();
-      if (s.phase !== "explore") return;
+      if (s.phase !== "explore" || s.contextLost) return;
       const spot = nearestSpot(s);
       // GDD: Warden's gun burns grass to reveal paths. Always show the shot
       // (it used to be a sound + a toast only).
@@ -1687,7 +1700,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     // Retry: the most recently written of the autosave and the 3 manual slots (by write
     // time); with no save at all, start(dose) as before.
     retry: () => {
-      if (!get().assetsReady) return;
+      if (!get().assetsReady || get().contextLost) return; // round 21 entry gate
       click();
       const found = newestSave();
       clearTimers();
@@ -1727,20 +1740,20 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     },
 
     openSpells: () => {
-      if (get().phase !== "choose") return;
+      if (get().phase !== "choose" || get().contextLost) return;
       click();
       set({ spellOpen: true, spellFocus: 0 });
     },
     moveSpellFocus: (dir) => {
       const s = get();
-      if (s.phase !== "choose" || !s.spellOpen || s.saveMenu) return;
+      if (s.phase !== "choose" || !s.spellOpen || s.saveMenu || s.contextLost) return;
       const n = spellList(s).length;
       if (!n) return;
       set({ spellFocus: (((s.spellFocus + dir) % n) + n) % n });
     },
     castFocusedSpell: () => {
       const s = get();
-      if (s.phase !== "choose" || !s.spellOpen || s.saveMenu) return;
+      if (s.phase !== "choose" || !s.spellOpen || s.saveMenu || s.contextLost) return;
       const skill = spellList(s)[s.spellFocus];
       if (skill) s.cast(skill.id);
     },
@@ -1907,7 +1920,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     skip: () => {
       const s = get();
-      if (s.phase !== "choose") return;
+      if (s.phase !== "choose" || s.contextLost) return;
       click();
       const queue = [...s.queue];
       const id = queue.shift();
@@ -1924,7 +1937,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     flee: () => {
       const s = get();
-      if (s.phase !== "choose") return;
+      if (s.phase !== "choose" || s.contextLost) return;
       const foes = living(s.fighters, "enemy");
       const avgE = foes.reduce((a, f) => a + f.level, 0) / Math.max(1, foes.length);
       const avgP = HERO_ORDER.reduce((a, id) => a + s.party[id].level, 0) / 3;
@@ -1962,6 +1975,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     usePotion: () => {
       const s = get();
+      // Round 21: held in world/battle; the DOM Halted menu may still
+      // dose (visible, watch stays paused, Resume stays blocked).
+      if (s.contextLost && s.phase !== "pause") return;
       if (s.items.potion <= 0) return note("No potions.");
       const nameOf = (id: HeroId) => (id === "warden" ? "Warden" : id === "pusher" ? "Pusher S" : "Trippy");
       if (s.phase === "choose") {
@@ -2053,6 +2069,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     useAntidote: () => {
       const s = get();
+      if (s.contextLost && s.phase !== "pause") return;
       if (s.items.antidote <= 0) return note("No antidote.");
       if (s.phase === "choose") {
         const me = current();
@@ -2098,6 +2115,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     pickTarget: (id) => {
       const s = get();
+      if (s.contextLost) return;
       const f = s.fighters.find((x) => x.id === id);
       if (!f || f.side !== "enemy") return note("Pick a foe to target.");
       if (f.vigor <= 0) return note("That foe is already down.");
@@ -2107,6 +2125,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     answerQte: (digit) => {
       const s = get();
+      if (s.contextLost) return; // round 21: prompt held, window paused with it
       if (s.phase === "qte") {
         click();
         if (digit === s.qteDigit) successChain();

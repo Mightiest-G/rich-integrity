@@ -43,7 +43,7 @@ test("Esc exits the spells list; Esc still pauses elsewhere", () => {
 });
 
 test("R recenter is blocked behind the start confirm and save menu", () => {
-  assert.match(scene, /if \(st\.saveMenu\) return;/);
+  assert.match(scene, /if \(st\.saveMenu \|\| st\.contextLost\) return;/); // round 21 adds context gate
   assert.match(scene, /document\.querySelector\("\[data-start-confirm\]"\)/);
   assert.match(scene, /e\.ctrlKey \|\| e\.metaKey \|\| e\.altKey/);
 });
@@ -51,8 +51,8 @@ test("R recenter is blocked behind the start confirm and save menu", () => {
 test("banners are inert during QTE prompts", () => {
   assert.equal(
     (ui.match(/const bannerInert = saveConfirm !== null \|\| phase === "qte" \|\| phase === "fieldqte";/g) ?? []).length,
-    3,
-    "assets + audio + context banners (round 19)",
+    2,
+    "assets + audio banners; context banner stays live in QTE from round 21 (prompt held, Reload is the exit)",
   );
 });
 

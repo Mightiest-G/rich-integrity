@@ -4475,7 +4475,10 @@ function FoeBody({ kind, tint }: { kind: string; tint: string }) {
 }
 
 function canOrbit() {
-  return useGame.getState().phase !== "pause";
+  // Round 21: drag/wheel orbit held while graphics are lost — the
+  // camera must not swing blind behind the banner.
+  const s = useGame.getState();
+  return s.phase !== "pause" && !s.contextLost;
 }
 
 function useOrbitInput() {
@@ -4577,7 +4580,7 @@ function useOrbitInput() {
       // and while typing in a field.
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const st = useGame.getState();
-      if (st.saveMenu) return;
+      if (st.saveMenu || st.contextLost) return; // round 21: R recenter held blind
       // R also fired behind the Title start-new-run confirm, where the
       // Recenter button itself is disabled.
       if (document.querySelector("[data-start-confirm]")) return;
@@ -4673,7 +4676,7 @@ function Driver() {
     // backgrounded resume never dumps its gap on the player.
     s.tick(watchDelta(delta, { hidden: document.hidden, wasPaused: wasPaused.current }));
     wasPaused.current = s.phase === "pause" || s.autoPaused || s.contextLost;
-    if (s.phase !== "pause") {
+    if (s.phase !== "pause" && !s.contextLost) { // round 21: look-stick/pad orbit held blind
       let gx = 0;
       let gy = 0;
       const pads = navigator.getGamepads?.();
@@ -4733,6 +4736,10 @@ function Driver() {
       void movementBlocked();
     } else {
       sim.speed = 0;
+      // Round 21 (round-20 regression audit): taps latched while
+      // paused/lost were never consumed (consumeTaps only ran in
+      // explore) and replayed as movement on resume/restore.
+      consumeTaps();
     }
     if (s.phase === "title" || s.phase === "success" || s.phase === "gameover") {
       const tPitch = Math.max(-0.35, Math.min(1.4, 0.2 + (orbit.pitch - ORBIT_DEFAULT.pitch)));
