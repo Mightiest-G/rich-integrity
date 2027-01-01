@@ -57,7 +57,7 @@ test("dead target cannot be picked (store guard + disabled button)", () => {
   assert.match(ui, /f\.vigor <= 0 \? " · down"/);
 });
 test("QTE shown has a non-rAF fallback timer", () => {
-  assert.match(ui, /setTimeout\(fire, 300\)/);
+  assert.match(ui, /setTimeout\(fireVisible, 300\)/); // round 25: fallback re-arms hidden
 });
 test("victory focuses, GameOver live region, Talk focuses", () => {
   assert.match(ui, /btnRef\.current\?\.focus\(\)/);

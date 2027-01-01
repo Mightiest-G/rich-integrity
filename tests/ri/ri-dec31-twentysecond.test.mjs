@@ -23,14 +23,14 @@ const ui = read("src/game/ui.tsx");
 const store = read("src/game/store.ts");
 
 test("timers: kickoff + region talk defer, wrath resume, QTE/toast held, dt guard", () => {
-  assert.match(store, /if \(now\.contextLost \|\| now\.saveMenu \|\| now\.phase === "pause"\) \{ later\(kickoff, 400\); return; \}/);
+  assert.match(store, /now\.phase === "pause" \|\| \(typeof document !== "undefined" && document\.hidden\)\) \{ later\(kickoff, 400\); return; \}/); // round 25 +hidden
   assert.match(store, /st\.phase !== "explore"\) \{ uiLater\(regionTalk, 800\); return; \}/);
   assert.match(store, /function resumeHeldTurn\(\)/);
   assert.match(store, /me\?\.side === "party" && me\.channel/);
   assert.equal((store.match(/resumeHeldTurn\(\); \/\/ round 22/g) ?? []).length, 2);
-  assert.match(store, /if \(now\.contextLost \|\| now\.saveMenu \|\| now\.phase === "pause"\) \{\s+qteWindow\.deadline/);
-  assert.match(store, /if \(st\.contextLost \|\| st\.saveMenu\) later\(fallback, 800\);/);
-  assert.match(store, /if \(s\.contextLost \|\| s\.saveMenu\) return; \/\/ round 22|if \(s\.contextLost \|\| s\.saveMenu\) return;/);
+  assert.match(store, /now\.phase === "pause" \|\| \(typeof document !== "undefined" && document\.hidden\)\) \{ \/\/ round 25: \+ hidden\s+qteWindow\.deadline/);
+  assert.match(store, /st\.saveMenu \|\| \(typeof document !== "undefined" && document\.hidden\)\) later\(fallback, 800\);/); // round 25 +hidden
+  assert.match(store, /if \(s\.contextLost \|\| s\.saveMenu \|\| \(typeof document !== "undefined" && document\.hidden\)\) return;/); // round 25 +hidden
   assert.match(store, /if \(!Number\.isFinite\(dt\) \|\| dt <= 0\) return;/);
   assert.match(store, /if \(st\.phase === "pause" \|\| st\.contextLost \|\| st\.saveMenu \|\| \(typeof document/);
   assert.match(store, /useGame\.getState\(\)\.contextLost\) later\(check, 200\);/);
@@ -41,7 +41,7 @@ test("timers: kickoff + region talk defer, wrath resume, QTE/toast held, dt guar
 
 test("tag: build.ts round23 surfaced on title + Halted, live check full crawl", async () => {
   const { BUILD_TAG } = await import("../../src/game/build.ts");
-  assert.equal(BUILD_TAG, "round24");
+  assert.equal(BUILD_TAG, "round25");
   assert.equal((ui.match(/data-build-tag/g) ?? []).length, 2);
   const check = read("scripts/live-tag-check.mjs");
   assert.match(check, /seen\.size < 64/);
@@ -57,7 +57,7 @@ test("affordances: spoken reasons, Continue gated, recenter held, focus rescue",
   assert.match(ui, /id="ri-context-reason"/);
   assert.match(ui, /id="ri-loading-reason"/);
   assert.match(ui, /id="ri-load-reason"/);
-  assert.match(ui, /Loading is held while graphics recover\. Saving still works\./);
+  assert.match(ui, /Loading is held while graphics recover\.\$\{canSave \? " Saving still works\." : ""\}/); // round 25 phase-truthful
   assert.match(ui, /id="ri-retry-reason"/);
   assert.match(ui, /id="ri-again-reason"/);
   assert.match(ui, /needs \$\{cost\} divination, you have/);

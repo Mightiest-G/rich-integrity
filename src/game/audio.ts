@@ -325,7 +325,7 @@ function syncAmbience(kind: string) {
   }
   if (kind === "grass") {
     howlTimer = window.setInterval(() => {
-      if (desiredBed === "grass") playSfx("Wolf Howl Grasslands", undefined, 0.28);
+      if (desiredBed === "grass" && !hiddenSuspended && !(typeof document !== "undefined" && document.hidden)) playSfx("Wolf Howl Grasslands", undefined, 0.28); // round 25: howl held hidden
     }, 24000);
   }
 }
@@ -433,6 +433,9 @@ export function setBed(kind: string) {
 let liveSfx = 0;
 
 export function playSfx(name: string, fallback?: BlipKind, gain = 0.66, rate = 1) {
+  // Round 25: scheduling into a hidden-suspended context queued
+  // every cue to burst out together on return. Drop, do not queue.
+  if (hiddenSuspended || (typeof document !== "undefined" && document.hidden)) return;
   if (sfxMuted) return;
   if (!ctx || !sfxGain) return;
   const url = fileUrl(name);
@@ -459,7 +462,7 @@ export function playSfx(name: string, fallback?: BlipKind, gain = 0.66, rate = 1
 }
 
 function spit(buf: AudioBuffer, gain: number, rate = 1) {
-  if (!ctx || !sfxGain || sfxMuted || liveSfx > 12) return;
+  if (!ctx || !sfxGain || sfxMuted || hiddenSuspended || liveSfx > 12) return; // round 25: late buffer must not queue hidden
   liveSfx += 1;
   const src = ctx.createBufferSource();
   const g = ctx.createGain();
@@ -485,6 +488,7 @@ export function qteCueFreq(digit: number): number {
 }
 
 export function playQteCue(digit: number) {
+  if (hiddenSuspended || (typeof document !== "undefined" && document.hidden)) return; // round 25: cue held, UI re-fires on return
   // The cue rides the SFX channel: muting music keeps the ears-only prompt,
   // muting effects silences it (the aria-live announcement still fires).
   if (!ctx || sfxMuted) return;
@@ -503,7 +507,7 @@ export function playQteCue(digit: number) {
 }
 
 function blip(kind: BlipKind) {
-  if (!ctx || sfxMuted) return;
+  if (!ctx || sfxMuted || hiddenSuspended) return; // round 25
   const o = ctx.createOscillator();
   const g = ctx.createGain();
   const now = ctx.currentTime;

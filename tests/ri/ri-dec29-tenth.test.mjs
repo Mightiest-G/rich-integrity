@@ -84,7 +84,7 @@ test("timers/kickoff/intro guards + cross-tab + storage guard in source", () => 
   assert.match(storeSrc, /storage denied \(private mode\)/);
 });
 test("SR: toast status, log latest status, bars progressbar, target pressed, victory status", () => {
-  assert.match(ui, /role="status" aria-live="polite" className="rounded-full bg-ink\/85/);
+  assert.match(ui, /-announce`\} role="status" aria-live="polite" className="sr-only"/); // round 25 keyed announcer
   assert.match(ui, /role=\{i === arr\.length - 1 \? "status" : undefined\}/);
   assert.match(ui, /role="progressbar" aria-label=\{`\$\{HEROES\[id\]\.short\} vigor`\}/);
   assert.match(ui, /aria-pressed=\{targetId === f\.id\}/);

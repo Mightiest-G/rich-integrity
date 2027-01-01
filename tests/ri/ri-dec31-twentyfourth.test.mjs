@@ -30,7 +30,7 @@ test("affordance disabled reasons: held, empty slot, zero items, confirm", () =>
   assert.match(ui, /is empty — nothing to load there\./);
   assert.match(ui, /data-load-auto aria-label=\{!saves\.auto \? "Load autosave, empty/);
   assert.match(ui, /empty — nothing to load` : undefined\} aria-describedby=\{!saves\.slots\[sel\]/);
-  assert.equal((ui.match(/ri-start-confirm-reason/g) ?? []).length, 5);
+  assert.equal((ui.match(/ri-start-confirm-reason/g) ?? []).length, 9);
 });
 
 test("region talk + intro defer through battle/pause, uiLater survives pause", () => {
@@ -50,7 +50,7 @@ test("toast seq re-arms identical repeats, hidden holds, banner/focus polish, ta
   assert.match(ui, /Round 24 focus fallback/);
   assert.match(ui, /!prev\.closest\("\[inert\]"\)/);
   const { BUILD_TAG } = await import("../../src/game/build.ts");
-  assert.equal(BUILD_TAG, "round24");
+  assert.equal(BUILD_TAG, "round25");
   assert.ok(read("docs/RELEASE_NOTES.md").includes("round24"));
-  assert.ok(read("README.md").includes("round24"));
+  assert.ok(read("README.md").includes("round25"));
 });

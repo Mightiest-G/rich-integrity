@@ -308,6 +308,9 @@ function ContextLostBanner() {
   const bannerRef = useBannerInertFocus(bannerInert);
   if (!contextLost) return null;
   const inRun = phase !== "title" && phase !== "success" && phase !== "gameover";
+  // Round 25 phase-truthful: gameover holds Retry, success holds
+  // Again — neither is "starting".
+  const heldWhat = phase === "gameover" ? "Retry is held" : phase === "success" ? "Again is held" : "Starting is held";
   return (
     <div
       role="alert"
@@ -323,10 +326,10 @@ function ContextLostBanner() {
         {restoreStalled
           ? inRun
             ? "Graphics lost and not back. Watch paused, controls held — reload to keep playing. Reloading restarts from your last save."
-            : "Graphics lost and not back. Starting is held — reload to keep playing. Reloading restarts from your last save."
+            : `Graphics lost and not back. ${heldWhat} — reload to keep playing. Reloading restarts from your last save.`
           : inRun
             ? "Graphics lost. Watch paused, controls held while it recovers…"
-            : "Graphics lost. Starting is held while it recovers…"}
+            : `Graphics lost. ${heldWhat} while it recovers…`}
       </p>
       {restoreStalled && (
         <button
@@ -388,7 +391,7 @@ function AssetsErrorBanner() {
     >
       <p className="min-w-0 flex-1 font-sans text-sm text-paper">
         {gated
-          ? `A required model could not load, so Start is held. Retry, or play with stand-ins. ${error}`
+          ? `A required model could not load, so ${phase === "title" ? "Start" : phase === "gameover" ? "Retry" : phase === "success" ? "Again" : "entry"} is held. Retry, or play with stand-ins. ${error}` // round 25 phase-truthful
           : `Some models could not load, so stand-ins are shown for them. ${error}`}
       </p>
       <button type="button" className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink" onClick={() => { retry(); restoreFocusSoon(); }}>
@@ -574,14 +577,14 @@ function Title() {
         W forward, A turns left, D turns right, S back. The watch runs during travel and battle. It pauses for talk and the menu.
       </p>
       <div className="pointer-events-auto mt-6 flex flex-wrap gap-3">
-        <button type="button" data-start-dose="trial" aria-describedby={contextLost ? "ri-context-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => requestStart("trial")}>
+        <button type="button" data-start-dose="trial" aria-describedby={contextLost ? "ri-context-reason" : confirmDose ? "ri-start-confirm-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => requestStart("trial")}>
           Start
         </button>
-        <button type="button" data-start-dose="full" aria-describedby={contextLost ? "ri-context-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => requestStart("full")}>
+        <button type="button" data-start-dose="full" aria-describedby={contextLost ? "ri-context-reason" : confirmDose ? "ri-start-confirm-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => requestStart("full")}>
           Full three hundred
         </button>
         {hasSave && (
-          <button type="button" data-continue aria-describedby={contextLost ? "ri-context-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
+          <button type="button" data-continue aria-describedby={contextLost ? "ri-context-reason" : confirmDose ? "ri-start-confirm-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
             Continue
           </button>
         )}
@@ -680,7 +683,7 @@ function Title() {
       <p className="mt-2 max-w-md font-sans text-xs text-muted">Drag anywhere, or hold Look, to orbit the party all the way around.</p>
       <p data-build-tag className="mt-2 font-sans text-xs text-muted">build {BUILD_TAG}</p>
       </div>
-      <LookStick recenter recenterDisabled={!!confirmDose || contextLost} className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right" />
+      <LookStick recenter recenterDisabled={!!confirmDose || contextLost} recenterReasonId={confirmDose ? "ri-start-confirm-reason" : undefined} className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right" />
     </div>
   );
 }
@@ -726,7 +729,7 @@ function Hud() {
   useEffect(() => {
     const id = window.setInterval(() => {
       const s = useGame.getState();
-      if (s.contextLost) return; // round 22: hint held blind
+      if (s.contextLost || document.hidden) return; // round 22/25: hint held blind/hidden
       if (s.phase !== "explore") {
         setHint((h) => (h ? null : h));
         return;
@@ -908,7 +911,7 @@ function moveStick(e: ReactPointerEvent<HTMLDivElement>) {
   return { x: joy.x, y: joy.y };
 }
 
-function LookStick({ className, recenter = false, recenterClassName = "", recenterDisabled = false }: { className: string; recenter?: boolean; recenterClassName?: string; recenterDisabled?: boolean }) {
+function LookStick({ className, recenter = false, recenterClassName = "", recenterDisabled = false, recenterReasonId }: { className: string; recenter?: boolean; recenterClassName?: string; recenterDisabled?: boolean; recenterReasonId?: string }) {
   const contextLost = useGame((s) => s.contextLost); // round 22: talk/battle recenter was live blind
   const [p, setP] = useState({ x: 0, y: 0 });
   useEffect(() => {
@@ -967,7 +970,7 @@ function LookStick({ className, recenter = false, recenterClassName = "", recent
           aria-keyshortcuts="r"
           title="Recenter camera (R)"
           disabled={recenterDisabled || contextLost}
-          aria-describedby={contextLost ? "ri-context-reason" : undefined}
+          aria-describedby={contextLost ? "ri-context-reason" : recenterDisabled ? recenterReasonId : undefined} // round 25: confirm-held recenter names its reason
           className={`pointer-events-auto grid size-11 min-h-11 min-w-11 shrink-0 place-items-center rounded-full bg-ink/80 text-paper leak-ring disabled:opacity-40 ${recenterClassName}`}
           onClick={recenterOrbit}
         >
@@ -1001,9 +1004,16 @@ function Talk() {
     // Round 23: while lost the button is disabled, so focusing it was
     // a no-op and on restore focus stayed on the banner — the line
     // was never re-announced. Skip blind, refocus on restore.
-    if (contextLost) return;
+    if (contextLost || document.hidden) return; // round 25: + hidden
     btnRef.current?.focus();
   }, [talk, index, contextLost]);
+  useEffect(() => {
+    // Round 25: a line landing while hidden was never focused or
+    // announced; focus (and so announce) it on return.
+    const onVis = () => { if (!document.hidden && !useGame.getState().contextLost) btnRef.current?.focus(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
   if (!line) return null;
   return (
     // A real <button>: Enter/Space activate it natively, exactly once. The
@@ -1080,7 +1090,13 @@ function Battle() {
       </div>
       {phase === "choose" && me?.side === "party" && !spellOpen && <Actions />}
       {phase === "choose" && spellOpen && me && <Spells hero={me.kind as HeroId} level={me.level} div={me.div} />}
-      {phase === "enemy" && me?.side !== "party" && <p className="font-sans text-sm text-muted">Their turn.</p>}
+      {/* Round 25 phase-truthful: every battle phase says whose
+          turn it is — choose with an enemy/dead head and enemy
+          with a party head used to say nothing at all. */}
+      {phase === "enemy" && <p className="font-sans text-sm text-muted">{me?.side === "party" ? `${me.name.split(" ")[0]} is up next.` : "Their turn."}</p>}
+      {phase === "choose" && me?.side !== "party" && <p className="font-sans text-sm text-muted">Their turn.</p>}
+      {phase === "choose" && spellOpen && me?.side === "party" && <p className="font-sans text-sm text-muted">{me.name.split(" ")[0]} — pick a spell, or Back.</p>}
+      {phase === "qte" && <p className="font-sans text-sm text-muted">Chain prompt — answer the digit.</p>}
       </div>
       <LookStick recenter className="absolute top-[46%] right-3 z-20" />
     </>
@@ -1250,11 +1266,19 @@ function useQteShown() {
   // an ears-only player got a window with no digit. Hold the cue
   // until the prompt is actually answerable, then play it once.
   const cuedSeq = useRef(-1);
+  const [tabVisible, setTabVisible] = useState(() => typeof document === "undefined" || !document.hidden);
   useEffect(() => {
-    if (contextLost || saveMenu || cuedSeq.current === seq) return;
+    const onVis = () => setTabVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+  useEffect(() => {
+    // Round 25: a prompt mounting in a hidden tab played its pitch
+    // unseen and consumed the cue; hold until visible, then play.
+    if (contextLost || saveMenu || !tabVisible || cuedSeq.current === seq) return;
     cuedSeq.current = seq;
     playQteCue(digit);
-  }, [seq, digit, contextLost, saveMenu]);
+  }, [seq, digit, contextLost, saveMenu, tabVisible]);
   useLayoutEffect(() => {
     let a = 0;
     let b = 0;
@@ -1267,9 +1291,12 @@ function useQteShown() {
     a = requestAnimationFrame(() => {
       b = requestAnimationFrame(fire);
     });
-    // Fallback: rAF never fires in a hidden/occluded tab, so the window
-    // would never start and the prompt would hang forever.
-    const t = window.setTimeout(fire, 300);
+    // Fallback: rAF never fires in an occluded tab, so the window
+    // would never start and the prompt would hang forever. Round
+    // 25: in a truly hidden tab that fallback started the window
+    // unseen — re-arm until visible instead of firing blind.
+    const fireVisible = () => { if (document.hidden) { t = window.setTimeout(fireVisible, 300); return; } fire(); };
+    let t = window.setTimeout(fireVisible, 300);
     return () => {
       cancelAnimationFrame(a);
       cancelAnimationFrame(b);
@@ -1487,7 +1514,7 @@ function SaveLoad() {
         {(contextLost || !assetsReady || !saves.auto || !saves.slots[sel]) && (
           <p id="ri-load-reason" role="status" className="mt-1 text-center font-sans text-sm text-paper">
             {[
-              contextLost ? "Loading is held while graphics recover. Saving still works." : !assetsReady ? "Loading is held while models load. Saving still works." : null,
+              contextLost ? `Loading is held while graphics recover.${canSave ? " Saving still works." : ""}` : !assetsReady ? `Loading is held while models load.${canSave ? " Saving still works." : ""}` : null, // round 25: title load-only has no saving to promise
               !saves.auto ? "Autosave is empty — nothing to load there." : null,
               !saves.slots[sel] ? `Slot ${sel + 1} is empty — nothing to load there.` : null,
             ].filter(Boolean).join(" ")}
@@ -1565,6 +1592,13 @@ function GameOver() {
     // hidden — the joke must not finish unseen behind the banner.
     if (contextLost) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Round 25: reduced-motion finished the joke instantly even in
+    // a hidden tab, so Retry appeared (and took focus) unseen.
+    if (reduce && document.hidden) {
+      const onVis = () => { if (!document.hidden) { setN(joke.length); setDone(true); document.removeEventListener("visibilitychange", onVis); } };
+      document.addEventListener("visibilitychange", onVis);
+      return () => document.removeEventListener("visibilitychange", onVis);
+    }
     if (reduce) {
       setN(joke.length);
       setDone(true);
@@ -1694,12 +1728,25 @@ function Victory() {
 
 function Toast() {
   const toast = useGame((s) => s.toast);
+  const toastSeq = useGame((s) => s.toastSeq);
+  const contextLost = useGame((s) => s.contextLost);
+  const [tabVisible, setTabVisible] = useState(() => typeof document === "undefined" || !document.hidden);
+  useEffect(() => {
+    const onVis = () => setTabVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
   const floats = useGame((s) => s.floats);
   if (!toast && floats.length === 0) return null;
   return (
     <>
       <div className="absolute top-28 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
-        {toast && <p role="status" aria-live="polite" className="rounded-full bg-ink/85 px-4 py-2 text-center font-sans text-sm text-paper">{toast}</p>}
+        {toast && <p className="rounded-full bg-ink/85 px-4 py-2 text-center font-sans text-sm text-paper">{toast}</p>}
+        {/* Round 25: a toast landing hidden/context-lost announced
+            to nobody and never repeated. This announcer remounts
+            (new key) when the tab/context returns, so it speaks
+            then; the visual pill above carries no live role. */}
+        {toast && tabVisible && !contextLost && <p key={`${toastSeq}-announce`} role="status" aria-live="polite" className="sr-only">{toast}</p>}
         {floats
           .filter((f) => !f.target || !anchors[f.target])
           .map((f) => (

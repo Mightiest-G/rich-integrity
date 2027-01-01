@@ -497,7 +497,7 @@ export const useGame = create<GameStore>((set, get) => {
     // did not). Defer-loop like the toast instead of vanishing.
     const expireFloat = () => {
       const st = get();
-      if (st.contextLost || st.saveMenu || st.phase === "pause") { uiLater(expireFloat, 1100); return; }
+      if (st.contextLost || st.saveMenu || st.phase === "pause" || (typeof document !== "undefined" && document.hidden)) { uiLater(expireFloat, 1100); return; } // round 25: + hidden tab (toast got it round 24, floats did not)
       set((s) => ({ floats: s.floats.filter((f) => f.id !== id) }));
     };
     uiLater(expireFloat, 1100);
@@ -803,7 +803,7 @@ export const useGame = create<GameStore>((set, get) => {
         // defer instead of failing the chain unseen.
         const st = get();
         if (st.phase === "qte" && !qteWindow) {
-          if (st.contextLost || st.saveMenu) later(fallback, 800);
+          if (st.contextLost || st.saveMenu || (typeof document !== "undefined" && document.hidden)) later(fallback, 800); // round 25: + hidden
           else failChain();
         } else if (st.phase === "pause" && st.pausedFrom === "qte" && !qteWindow) later(fallback, 800);
       };
@@ -1225,7 +1225,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       if (seq !== qteSeq || (s.phase !== "qte" && s.phase !== "fieldqte")) return;
       // Round 22: a prompt mounting while graphics are lost must
       // not start its window blind; ui re-fires qteShown on restore.
-      if (s.contextLost || s.saveMenu) return;
+      if (s.contextLost || s.saveMenu || (typeof document !== "undefined" && document.hidden)) return; // round 25: hidden prompt must not start its window unseen
       // One window per prompt: a remount/re-render of the same prompt
       // must not reset it, and a resume after pause spends only the
       // remainder captured by pauseQteWindow().
@@ -1249,7 +1249,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         // Round 22: expiry held while lost/behind save — the
         // answer buttons are disabled then, so failing here was
         // resolving unseen (pause normally clears this timer).
-        if (now.contextLost || now.saveMenu || now.phase === "pause") {
+        if (now.contextLost || now.saveMenu || now.phase === "pause" || (typeof document !== "undefined" && document.hidden)) { // round 25: + hidden
           qteWindow.deadline = Date.now() + 400;
           later(expire, 400);
           return;
@@ -2531,7 +2531,7 @@ function startEncounter(id: string) {
     // paused the phase, the guard failed, and resume landed in
     // choose with beginTurn never called — an enemy queue head
     // soft-locked the fight. Defer until truly back in choose.
-    if (now.contextLost || now.saveMenu || now.phase === "pause") { later(kickoff, 400); return; }
+    if (now.contextLost || now.saveMenu || now.phase === "pause" || (typeof document !== "undefined" && document.hidden)) { later(kickoff, 400); return; } // round 25: + hidden
     if (now.phase === "choose") kickoffTurn();
   };
   later(kickoff, 40);

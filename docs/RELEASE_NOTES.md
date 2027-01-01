@@ -1,7 +1,30 @@
 # Rich Integrity — Release Notes
 
-Current build tag: `round24` (shown on Title and Halted;
+Current build tag: `round25` (shown on Title and Halted;
 `scripts/live-tag-check.mjs` walks the live chunks and asserts it).
+
+## round25 (six-games loop round 25, hidden cue / phase / reasons)
+
+- Hidden-tab cues held: damage-float expiry, QTE window start +
+  expiry + fallback + ears-only pitch, battle kickoff and the
+  explore hint now hold while the tab is hidden (toast already
+  did); the QTE pitch and talk-line focus fire on return instead
+  of being consumed unseen. Audio cues scheduled into the
+  hidden-suspended context no longer queue up and burst out
+  together on return — they drop, and the grass wolf howl holds.
+- Toast announcement: a toast landing hidden/context-lost now
+  speaks when the tab/context returns (keyed announcer), instead
+  of announcing to nobody and never repeating.
+- Phase-truthful wording: context banner names Retry (gameover)
+  / Again (success) / Starting (title) as held; assets banner
+  names the held entry per phase; Save/Load no longer promises
+  "Saving still works" on the title's load-only screen; every
+  battle phase says whose turn it is (enemy/choose/spell/QTE).
+- Disabled reasons: Start / Full / Continue / Recenter held by
+  the open Start confirm now point at its reason text.
+- Reduced-motion game-over joke no longer finishes (and focuses
+  Retry) inside a hidden tab.
+- Tag round25. Suite tests/ri/ri-dec31-twentyfifth.test.mjs.
 
 ## round24 (six-games loop round 24, polish + notes)
 
