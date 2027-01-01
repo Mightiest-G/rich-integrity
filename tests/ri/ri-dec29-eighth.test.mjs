@@ -73,7 +73,7 @@ test("pickTarget: ally and wrong phase rejected, live foe on choose accepted", (
 test("victory focus restore + hold, Talk refocus, modal outside/nested, title overflow", () => {
   assert.match(ui, /max-w-\[calc\(100vw-2rem\)\]/);
   assert.match(ui, /onPointerEnter=\{\(\) => setHeld\(true\)\}/); // round 9: focus hold removed (self-focus held forever)
-  assert.match(ui, /\}, \[talk, index\]\);/);
+  assert.match(ui, /\}, \[talk, index, contextLost\]\);/);
   assert.match(ui, /data-modal-nested/);
   assert.match(ui, /e\.target === e\.currentTarget\) resume\(\)/);
   assert.match(ui, /if \(confirm !== null\) cancel\(\); else back\(\);/);

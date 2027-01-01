@@ -53,8 +53,8 @@ test("Music/SFX aria-pressed matches the on/off label, Contrast pressed too", ()
 });
 
 test("Recenter: disabled behind Start confirm, true 44px, momentary", () => {
-  assert.match(ui, /<LookStick recenter recenterDisabled=\{!!confirmDose\}/);
-  assert.match(ui, /disabled=\{recenterDisabled\}/);
+  assert.match(ui, /<LookStick recenter recenterDisabled=\{!!confirmDose \|\| contextLost\}/);
+  assert.match(ui, /disabled=\{recenterDisabled \|\| contextLost\}/);
   assert.match(ui, /size-11 min-h-11 min-w-11/);
   assert.doesNotMatch(ui, /scale-\[1\.333\]/);
   const recenterButtons = ui.match(/aria-label="Recenter camera"[^>]*>/g) ?? [];

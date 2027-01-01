@@ -67,7 +67,7 @@ test("nested confirms: background inert/disabled, cancel refocuses", () => {
   assert.match(ui, /inert=\{confirm !== null\}/, "Save/Load body inert under overwrite confirm");
   assert.match(ui, /closest\("\[data-overwrite-confirm\]"\)\) cancel\(\)/, "click outside confirm cancels");
   assert.match(ui, /querySelector<HTMLElement>\("\[data-save-slot\]"\)/, "cancel refocuses Save button");
-  assert.match(ui, /disabled=\{!assetsReady \|\| !!confirmDose\}/, "title buttons disabled under start confirm");
+  assert.match(ui, /disabled=\{!assetsReady \|\| !!confirmDose \|\| contextLost\}/, "title buttons disabled under start confirm");
   assert.match(ui, /data-start-dose=/);
   assert.match(ui, /closeConfirm/);
 });

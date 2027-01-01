@@ -136,7 +136,7 @@ test("scene Driver freezes the sim clock while paused", () => {
   assert.match(scene, /if \(useGame\.getState\(\)\.phase !== "pause" && !useGame\.getState\(\)\.contextLost\) \{\s+sim\.clock = advanceClock/);
   const store = readFileSync(G("store.ts"), "utf8");
   assert.match(store, /function clearWallTimers\(\)/);
-  assert.match(store, /if \(back === "enemy" && !holdDone\)/);
+  assert.match(store, /if \(back === "enemy"\) resumeHeldTurn\(\)/);
   assert.doesNotMatch(store, /holdDone \? holdDone\(\) : runEnemy/);
 });
 

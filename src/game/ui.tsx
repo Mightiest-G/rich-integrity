@@ -314,8 +314,8 @@ function ContextLostBanner() {
       <p id="ri-context-reason" className="min-w-0 flex-1 font-sans text-sm text-paper">
         {restoreStalled
           ? inRun
-            ? "The graphics context was lost and has not come back. The watch is paused and controls are held — reload to keep playing."
-            : "The graphics context was lost and has not come back. Starting is held — reload to keep playing."
+            ? "The graphics context was lost and has not come back. The watch is paused and controls are held — reload to keep playing. Reloading restarts from your last save."
+            : "The graphics context was lost and has not come back. Starting is held — reload to keep playing. Reloading restarts from your last save."
           : inRun
             ? "The graphics context was lost. The watch is paused and controls are held while it recovers…"
             : "The graphics context was lost. Starting is held while it recovers…"}
@@ -324,6 +324,7 @@ function ContextLostBanner() {
         <button
           type="button"
           data-context-reload
+          aria-describedby="ri-context-reason"
           className="min-h-11 shrink-0 rounded-full bg-paper px-4 font-sans text-ink"
           onClick={() => window.location.reload()}
         >
@@ -981,8 +982,12 @@ function Talk() {
   useEffect(() => {
     // talk identity too: a new conversation starting at index 0 never
     // re-ran the [index] effect, so focus stayed wherever it was.
+    // Round 23: while lost the button is disabled, so focusing it was
+    // a no-op and on restore focus stayed on the banner — the line
+    // was never re-announced. Skip blind, refocus on restore.
+    if (contextLost) return;
     btnRef.current?.focus();
-  }, [talk, index]);
+  }, [talk, index, contextLost]);
   if (!line) return null;
   return (
     // A real <button>: Enter/Space activate it natively, exactly once. The
@@ -1221,11 +1226,19 @@ function useQteShown() {
   const shown = useGame((s) => s.qteShown);
   const digit = useGame((s) => s.qteDigit);
   const contextLost = useGame((s) => s.contextLost); // round 22: re-fire shown on restore
-  // ears-only channel: a distinct pitch per digit, once per prompt
+  const saveMenu = useGame((s) => s.saveMenu);
+  // Ears-only channel: a distinct pitch per digit, once per prompt.
+  // Round 23: the cue fired on seq alone — a prompt mounting (or a
+  // field step advancing) while graphics were lost / Save-Load was
+  // open played its pitch blind and never replayed on restore, so
+  // an ears-only player got a window with no digit. Hold the cue
+  // until the prompt is actually answerable, then play it once.
+  const cuedSeq = useRef(-1);
   useEffect(() => {
+    if (contextLost || saveMenu || cuedSeq.current === seq) return;
+    cuedSeq.current = seq;
     playQteCue(digit);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seq]);
+  }, [seq, digit, contextLost, saveMenu]);
   useLayoutEffect(() => {
     let a = 0;
     let b = 0;
@@ -1619,11 +1632,17 @@ function Victory() {
   // itself on open, so an onFocus hold kept it up forever (round 9).
   const [held, setHeld] = useState(false);
   useEffect(() => {
-    if (!v) return;
+    // Round 23: mounting while lost stole focus from the banner to
+    // a card that could not be read; on restore it never refocused,
+    // so the summary was never announced. Skip blind, focus on
+    // restore (cleanup below only restores on unmount/dismiss —
+    // a context flip re-runs this effect, so guard the restore).
+    if (!v || contextLost) return;
     const prev = document.activeElement as HTMLElement | null;
     const btn = btnRef.current;
     btn?.focus();
     return () => {
+      if (useGame.getState().victory) return; // context flip, not dismiss
       // Auto-dismiss used to drop focus to <body>; hand it back. The
       // pre-victory control is usually a battle button that unmounted
       // with the fight, so fall back to the explore Menu button.
@@ -1632,7 +1651,7 @@ function Victory() {
       if (prev && prev !== document.body && document.contains(prev)) prev.focus();
       else document.querySelector<HTMLElement>("[data-menu]")?.focus();
     };
-  }, [v]);
+  }, [v, contextLost]);
   useEffect(() => {
     if (!v || held || contextLost) return;
     const id = window.setTimeout(close, 6000);
@@ -1640,7 +1659,7 @@ function Victory() {
   }, [v, close, held, contextLost]);
   if (!v) return null;
   return (
-    <button ref={btnRef} type="button" data-victory aria-label={`Victory. ${v.foes}. Plus ${v.xp} XP each. ${v.levels.join(". ")} ${v.items.length ? `Found: ${v.items.join(", ")}.` : "No items."} Dismiss victory summary.`} className="pointer-events-auto absolute top-1/4 left-1/2 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
+    <button ref={btnRef} type="button" data-victory disabled={contextLost} aria-label={`Victory. ${v.foes}. Plus ${v.xp} XP each. ${v.levels.join(". ")} ${v.items.length ? `Found: ${v.items.join(", ")}.` : "No items."} ${contextLost ? "Held while graphics recover." : "Dismiss victory summary."}`} className="pointer-events-auto absolute top-1/4 left-1/2 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
       <span role="status" className="block font-sans text-xs tracking-widest text-muted uppercase">Victory</span>
       <span className="block mt-1 font-display text-lg leading-snug text-paper">{v.foes}</span>
       <span className="block mt-2 font-sans text-sm text-paper">+{v.xp} XP each</span>

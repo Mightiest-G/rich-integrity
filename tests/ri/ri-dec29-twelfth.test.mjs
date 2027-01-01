@@ -34,7 +34,7 @@ test("Save/Resume/Title focus targets are wired", () => {
   assert.match(ui, /useModal<HTMLDivElement>\("\[data-menu\], \[data-halt\]"\)/); // PauseMenu Resume
   assert.match(ui, /data-pause-save/);
   assert.match(ui, /useModal<HTMLDivElement>\(canSave \? "\[data-pause-save\]" : "\[data-continue\]"\)/); // SaveLoad Back
-  assert.match(ui, /data-continue disabled=\{!assetsReady/);
+  assert.match(ui, /data-continue aria-describedby=\{[^}]+\} disabled=\{!assetsReady/);
 });
 
 test("Continue focus: gate opening lands on Continue with a save, else Start, only from body", () => {

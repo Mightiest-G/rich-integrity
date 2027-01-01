@@ -491,7 +491,15 @@ export const useGame = create<GameStore>((set, get) => {
   function float(text: string, tone: FloatText["tone"], target?: string) {
     const id = floatSeq++;
     set((s) => ({ floats: [...s.floats, { id, text, tone, target }].slice(-4) }));
-    uiLater(() => set((s) => ({ floats: s.floats.filter((f) => f.id !== id) })), 1100);
+    // Round 23: damage numbers expired unseen behind the context
+    // banner / Save-Load / Halted (toast already deferred; floats
+    // did not). Defer-loop like the toast instead of vanishing.
+    const expireFloat = () => {
+      const st = get();
+      if (st.contextLost || st.saveMenu || st.phase === "pause") { uiLater(expireFloat, 1100); return; }
+      set((s) => ({ floats: s.floats.filter((f) => f.id !== id) }));
+    };
+    uiLater(expireFloat, 1100);
   }
 
   function note(text: string) {
@@ -1201,6 +1209,10 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     qteSeq: 0,
     victory: null,
     dismissVictory: () => {
+      // Round 23: manual dismiss was the one victory path not held
+      // blind (auto-dismiss already was) — Enter/click behind the
+      // banner threw the summary away unseen.
+      if (get().contextLost) return;
       click();
       set({ victory: null });
     },
@@ -2532,7 +2544,7 @@ useGame.subscribe((s, prev) => {
       if (st.toast !== text) return;
       // The pause menu shows the toast (potion result); don't expire it
       // unseen under the menu.
-      if (st.phase === "pause" || st.contextLost) { // round 22: not unseen behind the banner
+      if (st.phase === "pause" || st.contextLost || st.saveMenu) { // round 23: + Save/Load overlay
         toastTimer = window.setTimeout(expire, 2600);
         return;
       }

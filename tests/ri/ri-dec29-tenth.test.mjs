@@ -78,8 +78,8 @@ test("fishing farm cap: 3 rewarded catches then fished out", () => {
   assert.match(now.toast ?? "", /fished out/);
 });
 test("timers/kickoff/intro guards + cross-tab + storage guard in source", () => {
-  assert.match(storeSrc, /now\.phase === "choose" && now\.encounterId === kickoffId/);
-  assert.match(storeSrc, /useGame\.getState\(\)\.region !== next/);
+  assert.match(storeSrc, /if \(now\.encounterId !== kickoffId\) return;/);
+  assert.match(storeSrc, /st\.region !== next/);
   assert.match(storeSrc, /addEventListener\("storage"/);
   assert.match(storeSrc, /storage denied \(private mode\)/);
 });

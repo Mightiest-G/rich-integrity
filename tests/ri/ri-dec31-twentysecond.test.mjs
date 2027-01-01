@@ -7,7 +7,7 @@
 // intro, re-arm wrath without re-ticking beginTurn, hold QTE
 // expiry/fallback + toast + typewriter + victory while lost,
 // guard tick dt. Tag: no player-visible build marker existed —
-// build.ts round22 on title/Halted + live-tag-check full crawl.
+// build.ts round23 on title/Halted + live-tag-check full crawl.
 // Affordances: disabled entries get spoken reasons
 // (aria-describedby/labels), Continue joins the context gate,
 // talk/battle recenter disabled blind, focus rescue skips
@@ -32,22 +32,22 @@ test("timers: kickoff + region talk defer, wrath resume, QTE/toast held, dt guar
   assert.match(store, /if \(st\.contextLost \|\| st\.saveMenu\) later\(fallback, 800\);/);
   assert.match(store, /if \(s\.contextLost \|\| s\.saveMenu\) return; \/\/ round 22|if \(s\.contextLost \|\| s\.saveMenu\) return;/);
   assert.match(store, /if \(!Number\.isFinite\(dt\) \|\| dt <= 0\) return;/);
-  assert.match(store, /if \(st\.phase === "pause" \|\| st\.contextLost\)/);
+  assert.match(store, /if \(st\.phase === "pause" \|\| st\.contextLost \|\| st\.saveMenu\)/);
   assert.match(store, /useGame\.getState\(\)\.contextLost\) later\(check, 200\);/);
   assert.match(ui, /if \(contextLost\) return;\s+\/\/ Round 22|Round 22: typewriter held/);
   assert.match(ui, /if \(!v \|\| held \|\| contextLost\) return;/);
   assert.match(ui, /\[seq, shown, contextLost\]/);
 });
 
-test("tag: build.ts round22 surfaced on title + Halted, live check full crawl", async () => {
+test("tag: build.ts round23 surfaced on title + Halted, live check full crawl", async () => {
   const { BUILD_TAG } = await import("../../src/game/build.ts");
-  assert.equal(BUILD_TAG, "round22");
+  assert.equal(BUILD_TAG, "round23");
   assert.equal((ui.match(/data-build-tag/g) ?? []).length, 2);
   const check = read("scripts/live-tag-check.mjs");
   assert.match(check, /seen\.size < 64/);
   assert.doesNotMatch(check, /if \(found\.size\) continue/);
   const { tagsIn, chunkRefs, lazyRefs } = await import("../../scripts/live-tag-check.mjs");
-  assert.deepEqual(tagsIn('build "round22"'), ["round22"]);
+  assert.deepEqual(tagsIn('build "round23"'), ["round23"]);
   assert.deepEqual(chunkRefs('<script src="/assets/index-AbC.js">'), ["/assets/index-AbC.js"]);
   assert.ok(lazyRefs('import("./routes-XyZ.js")').includes("routes-XyZ.js"));
 });
