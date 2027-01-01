@@ -7,6 +7,7 @@ import { joy, look } from "./input.ts";
 import { anchors, recenterOrbit, sim } from "./sim.ts";
 import { playQteCue } from "./audio.ts";
 import { crackStage, formatTime, useGame } from "./store.ts";
+import { BUILD_TAG } from "./build.ts";
 import { failedCritical } from "./assetGate.ts";
 import { heroStats, spellCost, xpToNext } from "./stats.ts";
 import type { Dose, HeroId } from "./types.ts";
@@ -32,6 +33,14 @@ function focusLandmark(): boolean {
       reload.focus();
       return true;
     }
+    // Round 22: before the stall timer there is no Reload yet —
+    // land on the banner itself (tabIndex -1) instead of falling
+    // through to a phase control that is held/disabled blind.
+    const banner = document.querySelector<HTMLElement>("[data-context-banner]");
+    if (banner && !banner.closest("[inert]") && banner.getClientRects().length > 0) {
+      banner.focus();
+      return true;
+    }
   }
   const phase = useGame.getState().phase;
   const byPhase: Record<string, string[]> = {
@@ -46,11 +55,14 @@ function focusLandmark(): boolean {
     // (Menu/Halt are explore/battle-only) — fall to Save in Halted.
     pause: ["[data-autofocus]:not([disabled])", "[data-pause-save]", "[data-menu]", "[data-halt]"],
     gameover: ["[data-retry]:not([disabled])", "[data-main-menu]"],
-    success: ["[data-again]", "[data-main-menu]"],
+    success: ["[data-again]:not([disabled])", "[data-main-menu]"],
   };
   for (const sel of byPhase[phase] ?? ["[data-menu]"]) {
     const el = document.querySelector<HTMLElement>(sel);
-    if (el && !el.closest("[inert]") && el.getClientRects().length > 0) {
+    // Round 22: several landmarks had no :not([disabled]) filter
+    // (success Again, explore Menu/Victory) — focusing a disabled
+    // button is a no-op that still reported rescue success.
+    if (el && !(el as HTMLButtonElement).disabled && !el.closest("[inert]") && el.getClientRects().length > 0) {
       el.focus();
       return true;
     }
@@ -236,6 +248,10 @@ function useModal<T extends HTMLElement>(restoreSelector?: string) {
         !(n as HTMLButtonElement).disabled && n.getClientRects().length > 0;
       const restore = () => {
         const candidates = [
+          // Round 22: closing a modal while graphics are lost
+          // must land on the banner exit, not a held phase control.
+          document.querySelector<HTMLElement>("[data-context-reload]:not([disabled])"),
+          document.querySelector<HTMLElement>("[data-context-banner]"),
           restoreSelector ? document.querySelector<HTMLElement>(restoreSelector) : null,
           prev,
           document.querySelector<HTMLElement>("[data-menu]"),
@@ -289,11 +305,13 @@ function ContextLostBanner() {
       role="alert"
       aria-live="assertive"
       data-banner
+      data-context-banner
+      tabIndex={-1}
       ref={bannerRef}
       inert={bannerInert}
       className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-2xl bg-ink/95 px-4 py-3 shadow-[inset_0_0_0_2px_var(--color-danger)]"
     >
-      <p className="min-w-0 flex-1 font-sans text-sm text-paper">
+      <p id="ri-context-reason" className="min-w-0 flex-1 font-sans text-sm text-paper">
         {restoreStalled
           ? inRun
             ? "The graphics context was lost and has not come back. The watch is paused and controls are held — reload to keep playing."
@@ -547,14 +565,14 @@ function Title() {
         W forward, A turns left, D turns right, S back. The watch runs during travel and battle. It pauses for talk and the menu.
       </p>
       <div className="pointer-events-auto mt-6 flex flex-wrap gap-3">
-        <button type="button" data-start-dose="trial" disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => requestStart("trial")}>
+        <button type="button" data-start-dose="trial" aria-describedby={contextLost ? "ri-context-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full bg-paper px-6 font-sans text-base text-ink disabled:opacity-40" onClick={() => requestStart("trial")}>
           Start
         </button>
-        <button type="button" data-start-dose="full" disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => requestStart("full")}>
+        <button type="button" data-start-dose="full" aria-describedby={contextLost ? "ri-context-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full px-5 font-sans text-base text-paper leak-ring disabled:opacity-40" onClick={() => requestStart("full")}>
           Full three hundred
         </button>
         {hasSave && (
-          <button type="button" data-continue disabled={!assetsReady || !!confirmDose} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
+          <button type="button" data-continue aria-describedby={contextLost ? "ri-context-reason" : !assetsReady ? "ri-loading-reason" : undefined} disabled={!assetsReady || !!confirmDose || contextLost} className="min-h-12 rounded-full px-5 font-sans text-base text-muted disabled:opacity-40" onClick={cont}>
             Continue
           </button>
         )}
@@ -616,6 +634,7 @@ function Title() {
             <button
               type="button"
               data-start-overwrite
+              aria-describedby={contextLost ? "ri-context-reason" : undefined}
               disabled={contextLost}
               className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring"
               onClick={() => {
@@ -635,7 +654,7 @@ function Title() {
         </p>
       )}
       {!assetsReady && (
-        <p role="status" className="mt-3 font-sans text-sm text-paper/90">
+        <p id="ri-loading-reason" role="status" className="mt-3 font-sans text-sm text-paper/90">
           {failedCritical(assetsGate).length > 0
             ? "A required model could not load. Retry above, or choose Play with stand-ins."
             : decoderFallback
@@ -646,8 +665,9 @@ function Title() {
       <p className="mt-3 font-sans text-xs text-muted">Field trial is twenty minutes. The full dose is five hours, as written.</p>
       <SoundHint />
       <p className="mt-2 max-w-md font-sans text-xs text-muted">Drag anywhere, or hold Look, to orbit the party all the way around.</p>
+      <p data-build-tag className="mt-2 font-sans text-xs text-muted">build {BUILD_TAG}</p>
       </div>
-      <LookStick recenter recenterDisabled={!!confirmDose} className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right" />
+      <LookStick recenter recenterDisabled={!!confirmDose || contextLost} className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4 z-20 origin-top-right" />
     </div>
   );
 }
@@ -692,6 +712,7 @@ function Hud() {
   useEffect(() => {
     const id = window.setInterval(() => {
       const s = useGame.getState();
+      if (s.contextLost) return; // round 22: hint held blind
       if (s.phase !== "explore") {
         setHint((h) => (h ? null : h));
         return;
@@ -799,6 +820,7 @@ function PartyDock() {
 }
 
 function ExploreControls({ hint }: { hint: string | null }) {
+  const contextLost = useGame((s) => s.contextLost); // round 22 affordance
   const interact = useGame((s) => s.interact);
   const fire = useGame((s) => s.fire);
   // Nub position in React state: joy.x/y are plain module values, so the
@@ -848,10 +870,12 @@ function ExploreControls({ hint }: { hint: string | null }) {
       <button
         type="button"
         data-recenter
+        disabled={contextLost}
+        aria-describedby={contextLost ? "ri-context-reason" : undefined}
         aria-label="Recenter camera"
         aria-keyshortcuts="r"
         title="Recenter camera (R)"
-        className="pointer-events-auto absolute top-[calc(6.5rem+env(safe-area-inset-top))] right-4 grid size-11 place-items-center rounded-full bg-ink/80 text-paper leak-ring"
+        className="pointer-events-auto absolute top-[calc(6.5rem+env(safe-area-inset-top))] right-4 grid size-11 place-items-center rounded-full bg-ink/80 text-paper leak-ring disabled:opacity-40"
         onClick={recenterOrbit}
       >
         <RotateCcw className="size-4" />
@@ -871,6 +895,7 @@ function moveStick(e: ReactPointerEvent<HTMLDivElement>) {
 }
 
 function LookStick({ className, recenter = false, recenterClassName = "", recenterDisabled = false }: { className: string; recenter?: boolean; recenterClassName?: string; recenterDisabled?: boolean }) {
+  const contextLost = useGame((s) => s.contextLost); // round 22: talk/battle recenter was live blind
   const [p, setP] = useState({ x: 0, y: 0 });
   useEffect(() => {
     const release = () => {
@@ -927,7 +952,8 @@ function LookStick({ className, recenter = false, recenterClassName = "", recent
           aria-label="Recenter camera"
           aria-keyshortcuts="r"
           title="Recenter camera (R)"
-          disabled={recenterDisabled}
+          disabled={recenterDisabled || contextLost}
+          aria-describedby={contextLost ? "ri-context-reason" : undefined}
           className={`pointer-events-auto grid size-11 min-h-11 min-w-11 shrink-0 place-items-center rounded-full bg-ink/80 text-paper leak-ring disabled:opacity-40 ${recenterClassName}`}
           onClick={recenterOrbit}
         >
@@ -967,7 +993,7 @@ function Talk() {
       type="button"
       data-talk
       disabled={contextLost}
-      aria-label={`Continue dialogue. ${line.speaker}: ${line.text}`}
+      aria-label={`Continue dialogue.${contextLost ? " Held while graphics recover." : ""} ${line.speaker}: ${line.text}`}
       className="pointer-events-auto absolute inset-x-3 bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] cursor-pointer rounded-3xl bg-ink/90 p-4 text-left leak-ring select-none md:inset-x-auto md:right-8 md:bottom-8 md:max-w-lg"
       onClick={next}
     >
@@ -1014,7 +1040,7 @@ function Battle() {
             type="button"
             disabled={phase !== "choose" || f.vigor <= 0}
             aria-pressed={targetId === f.id}
-            aria-label={f.vigor <= 0 ? `${f.name}, down` : targetId === f.id ? `${f.name}, current target, vigor ${Math.round(f.vigor)} of ${f.vigorMax}` : `Target ${f.name}, vigor ${Math.round(f.vigor)} of ${f.vigorMax}`}
+            aria-label={f.vigor <= 0 ? `${f.name}, down` : phase !== "choose" ? `${f.name}, vigor ${Math.round(f.vigor)} of ${f.vigorMax}. Targets change on your turn.` : targetId === f.id ? `${f.name}, current target, vigor ${Math.round(f.vigor)} of ${f.vigorMax}` : `Target ${f.name}, vigor ${Math.round(f.vigor)} of ${f.vigorMax}`}
             onClick={() => pick(f.id)}
             className={`pointer-events-auto min-h-11 rounded-2xl bg-ink/90 px-3 text-left ${targetId === f.id ? "ring-4 ring-paper outline-2 outline-offset-2 outline-ink" : "ring-1 ring-paper/40"}`}
           >
@@ -1175,7 +1201,7 @@ function Spells({ hero, level, div }: { hero: HeroId; level: number; div: number
       {list.map((sk, i) => {
         const cost = spellCost(hero, level, sk.cost); // Quick Reload discount: button must match cast()
         return (
-        <button key={sk.id} type="button" data-spell={sk.id} data-pad-focus={padFocus === i ? "true" : undefined} aria-current={padFocus === i ? "true" : undefined} disabled={div < cost} className={`min-h-12 rounded-2xl bg-paper px-3 text-left text-ink disabled:opacity-40 ${padFocus === i ? "outline-2 outline-offset-2 outline-paper" : ""}`} onClick={() => cast(sk.id)}>
+        <button key={sk.id} type="button" data-spell={sk.id} data-pad-focus={padFocus === i ? "true" : undefined} aria-current={padFocus === i ? "true" : undefined} aria-label={div < cost ? `${sk.name}, needs ${cost} divination, you have ${Math.floor(div)}` : undefined} disabled={div < cost} className={`min-h-12 rounded-2xl bg-paper px-3 text-left text-ink disabled:opacity-40 ${padFocus === i ? "outline-2 outline-offset-2 outline-paper" : ""}`} onClick={() => cast(sk.id)}>
           <span className="font-sans text-sm">{i < 4 ? `${i + 1} · ` : ""}{sk.name}</span>
           <span className="ml-2 font-sans text-xs text-ink/70">{cost} div{cost !== sk.cost ? ` (was ${sk.cost})` : ""} · {sk.blurb}</span>
         </button>
@@ -1194,6 +1220,7 @@ function useQteShown() {
   const seq = useGame((s) => s.qteSeq);
   const shown = useGame((s) => s.qteShown);
   const digit = useGame((s) => s.qteDigit);
+  const contextLost = useGame((s) => s.contextLost); // round 22: re-fire shown on restore
   // ears-only channel: a distinct pitch per digit, once per prompt
   useEffect(() => {
     playQteCue(digit);
@@ -1219,7 +1246,7 @@ function useQteShown() {
       cancelAnimationFrame(b);
       window.clearTimeout(t);
     };
-  }, [seq, shown]);
+  }, [seq, shown, contextLost]);
 }
 
 function Qte() {
@@ -1242,7 +1269,7 @@ function Qte() {
         </p>
         <div className="mt-3 grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
-            <button key={n} type="button" data-qte-answer disabled={contextLost} aria-label={`Answer ${n}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
+            <button key={n} type="button" data-qte-answer disabled={contextLost} aria-label={`Answer ${n}${contextLost ? ", held while graphics recover" : ""}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink disabled:opacity-40" onClick={() => answer(n)}>
               {n}
             </button>
           ))}
@@ -1272,7 +1299,7 @@ function FieldQte() {
         </p>
         <div className="mt-3 grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
-            <button key={n} type="button" data-qte-answer disabled={contextLost} aria-label={`Answer ${n}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink" onClick={() => answer(n)}>
+            <button key={n} type="button" data-qte-answer disabled={contextLost} aria-label={`Answer ${n}${contextLost ? ", held while graphics recover" : ""}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink disabled:opacity-40" onClick={() => answer(n)}>
               {n}
             </button>
           ))}
@@ -1311,8 +1338,8 @@ function PauseMenu() {
     <div inert={saveOpen} aria-hidden={saveOpen || undefined} className="pointer-events-auto absolute inset-0 grid place-items-center bg-ink/80 p-4" onClick={(e) => { if (e.target === e.currentTarget) resume(); }}>
       <div ref={modalRef} role="dialog" aria-modal="true" aria-label="Halted menu" tabIndex={-1} className="max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl bg-ink p-5 leak-ring">
         <h2 className="font-display text-3xl text-paper">Halted</h2>
-        <p className="mt-1 font-sans text-sm text-muted">
-          {contextLost ? "Graphics recovering — Resume returns when they do." : "The watch is still."}
+        <p id="ri-resume-reason" className="mt-1 font-sans text-sm text-muted">
+          {contextLost ? "Graphics recovering — Resume returns when they do." : "The watch is still."} <span data-build-tag>build {BUILD_TAG}</span>
         </p>
         <ul className="mt-4 space-y-3">
           {HERO_ORDER.map((id) => {
@@ -1343,7 +1370,7 @@ function PauseMenu() {
         )}
         {marks.length > 0 && <p className="mt-1 font-sans text-xs text-muted">{marks.join(" · ")}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
-          <button type="button" data-autofocus disabled={contextLost} className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink disabled:cursor-not-allowed disabled:opacity-40" onClick={resume}>Resume</button>
+          <button type="button" data-autofocus aria-describedby={contextLost ? "ri-resume-reason" : undefined} disabled={contextLost} className="min-h-11 rounded-full bg-paper px-4 font-sans text-ink disabled:cursor-not-allowed disabled:opacity-40" onClick={resume}>Resume</button>
           <button type="button" className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={potion}>Use dose</button>
           <button type="button" data-antidote className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={antidote}>Use antidote ({items.antidote})</button>
           <button type="button" data-pause-save className="min-h-11 rounded-full px-4 font-sans text-paper leak-ring" onClick={() => save("halted")}>Save</button>
@@ -1428,6 +1455,11 @@ function SaveLoad() {
         <h2 className="text-center font-display text-3xl text-paper">Save / Load</h2>
         {canSave && <p className="mt-1 text-center font-sans text-sm text-muted">Current run · {REGION_META[region].name} · {formatTime(remaining)} left</p>}
         <p className="text-center font-sans text-xs text-muted">Back / B / Start / Esc · {canSave ? "returns to Halted" : "returns to Title"}</p>
+        {(contextLost || !assetsReady) && (
+          <p id="ri-load-reason" role="status" className="mt-1 text-center font-sans text-sm text-paper">
+            {contextLost ? "Loading is held while graphics recover. Saving still works." : "Loading is held while models load. Saving still works."}
+          </p>
+        )}
         {/* Round 15: "Saved under the watch." landed in the toast behind
             this modal (inert Halted), so SR users heard no confirmation. */}
         {toast && <p role="status" aria-live="polite" className="mt-2 text-center font-sans text-sm text-paper">{toast}</p>}
@@ -1444,7 +1476,7 @@ function SaveLoad() {
             <SlotBody sv={saves.auto} />
             <p className="font-sans text-[11px] text-muted">Load only · written at region entrances and at the start checkpoint · a manual Save cannot overwrite this row</p>
           </div>
-          <button type="button" data-load-auto className={`${btn} bg-paper text-ink`} disabled={!saves.auto || !assetsReady || contextLost} onClick={() => loadIt("auto")}>Load</button>
+          <button type="button" data-load-auto aria-describedby={contextLost || !assetsReady ? "ri-load-reason" : undefined} className={`${btn} bg-paper text-ink`} disabled={!saves.auto || !assetsReady || contextLost} onClick={() => loadIt("auto")}>Load</button>
         </div>
         <div inert={confirm !== null} className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
           {saves.slots.map((sv, i) => (
@@ -1462,7 +1494,7 @@ function SaveLoad() {
           ))}
         </div>
         <div inert={confirm !== null} className="mt-4 flex flex-wrap justify-center gap-2">
-          <button type="button" data-load-slot className={`${btn} text-paper leak-ring`} disabled={!saves.slots[sel] || !assetsReady || contextLost} onClick={() => loadIt(sel as SaveWhere)}>Load slot {sel + 1}</button>
+          <button type="button" data-load-slot aria-describedby={contextLost || !assetsReady ? "ri-load-reason" : undefined} className={`${btn} text-paper leak-ring`} disabled={!saves.slots[sel] || !assetsReady || contextLost} onClick={() => loadIt(sel as SaveWhere)}>Load slot {sel + 1}</button>
           {canSave && (
             <button type="button" data-save-slot className={`${btn} bg-paper text-ink`} onClick={() => requestSave(sel)}>Save to slot {sel + 1}</button>
           )}
@@ -1496,6 +1528,9 @@ function GameOver() {
   const [n, setN] = useState(0);
   const [done, setDone] = useState(false);
   useEffect(() => {
+    // Round 22: typewriter held while graphics are lost / tab
+    // hidden — the joke must not finish unseen behind the banner.
+    if (contextLost) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduce) {
       setN(joke.length);
@@ -1503,6 +1538,7 @@ function GameOver() {
       return;
     }
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       setN((v) => {
         if (v >= joke.length) {
           window.clearInterval(id);
@@ -1513,7 +1549,7 @@ function GameOver() {
       });
     }, 42);
     return () => window.clearInterval(id);
-  }, [joke]);
+  }, [joke, contextLost]);
   const modalRef = useModal<HTMLDivElement>();
   // Round 14: buttons appear after the typewriter, and Retry disables
   // itself when the asset gate closes — both stranded focus on <body>
@@ -1536,9 +1572,14 @@ function GameOver() {
         <p role="alert" className="sr-only">Game over. {joke} Walter's time has run out. You failed.{reason === "wipe" ? " The party is down." : ""}</p>
         {done && <p className="mt-3 font-sans text-base text-muted">Walter's time has run out… You failed.</p>}
         {done && reason === "wipe" && <p className="mt-1 font-sans text-sm text-muted">The party is down. {JOKES[region] ? "" : ""}</p>}
+        {done && (!assetsReady || contextLost) && (
+          <p id="ri-retry-reason" role="status" className="mt-3 font-sans text-sm text-paper">
+            {contextLost ? "Retry is held while graphics recover." : "Retry is held while models load."}
+          </p>
+        )}
         {done && (
           <div className="mt-6 flex justify-center gap-3">
-            <button type="button" data-retry autoFocus disabled={!assetsReady || contextLost} className="min-h-12 rounded-full bg-good px-5 font-sans text-ink disabled:opacity-40" onClick={retry}>Retry</button>
+            <button type="button" data-retry autoFocus aria-describedby={!assetsReady || contextLost ? "ri-retry-reason" : undefined} disabled={!assetsReady || contextLost} className="min-h-12 rounded-full bg-good px-5 font-sans text-ink disabled:opacity-40" onClick={retry}>Retry</button>
             <button type="button" data-main-menu className="min-h-12 rounded-full bg-danger px-5 font-sans text-paper" onClick={title}>Main menu</button>
           </div>
         )}
@@ -1559,8 +1600,9 @@ function Success() {
         <p className="font-sans text-xs tracking-widest text-muted uppercase">Delivered</p>
         <h2 className="mt-2 font-display text-4xl text-paper">Dad, I got the medicine!</h2>
         <p className="mt-3 font-sans text-base text-paper/90">Walter's breath catches, then deepens. The cracked pill holds.</p>
+        {contextLost && <p id="ri-again-reason" role="status" className="mt-3 font-sans text-sm text-paper">Again is held while graphics recover.</p>}
         <div className="mt-6 flex justify-center gap-3">
-          <button type="button" data-autofocus data-again disabled={contextLost} className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink" onClick={() => again(dose)}>Again</button>
+          <button type="button" data-autofocus data-again aria-describedby={contextLost ? "ri-again-reason" : undefined} disabled={contextLost} className="min-h-12 rounded-full bg-paper px-5 font-sans text-ink disabled:opacity-40" onClick={() => again(dose)}>Again</button>
           <button type="button" data-main-menu className="min-h-12 rounded-full px-5 font-sans text-paper leak-ring" onClick={title}>Main menu</button>
         </div>
       </div>
@@ -1569,6 +1611,7 @@ function Success() {
 }
 
 function Victory() {
+  const contextLost = useGame((s) => s.contextLost); // round 22: dismiss held blind
   const v = useGame((s) => s.victory);
   const close = useGame((s) => s.dismissVictory);
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -1591,10 +1634,10 @@ function Victory() {
     };
   }, [v]);
   useEffect(() => {
-    if (!v || held) return;
+    if (!v || held || contextLost) return;
     const id = window.setTimeout(close, 6000);
     return () => window.clearTimeout(id);
-  }, [v, close, held]);
+  }, [v, close, held, contextLost]);
   if (!v) return null;
   return (
     <button ref={btnRef} type="button" data-victory aria-label={`Victory. ${v.foes}. Plus ${v.xp} XP each. ${v.levels.join(". ")} ${v.items.length ? `Found: ${v.items.join(", ")}.` : "No items."} Dismiss victory summary.`} className="pointer-events-auto absolute top-1/4 left-1/2 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>

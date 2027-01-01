@@ -302,7 +302,11 @@ function later(fn: () => void, ms: number) {
 function laterAfterFrames(fn: () => void, ms: number) {
   const frames0 = sim.frames;
   const check = () => {
-    if (timerFramesReady(sim.frames - frames0)) fn();
+    // Round 22: frames keep counting in the DOM loop while the
+    // context is lost, so a painted-frames check alone let the
+    // enemy/wrath turn resolve unseen behind the banner.
+    if (useGame.getState().contextLost) later(check, 200);
+    else if (timerFramesReady(sim.frames - frames0)) fn();
     else later(check, 200);
   };
   later(check, ms);
@@ -415,7 +419,7 @@ export const useGame = create<GameStore>((set, get) => {
     onChange: (src) => set({ regroupHold: src }),
     fire: () => {
       const s = get();
-      if (s.phase === "choose" && !s.spellOpen && !s.saveMenu) s.flee();
+      if (s.phase === "choose" && !s.spellOpen && !s.saveMenu && !s.contextLost) s.flee(); // round 22 belt: cancel-on-loss already ran
     },
   });
 
@@ -780,12 +784,19 @@ export const useGame = create<GameStore>((set, get) => {
       set({ phase: "qte", qteDigit: digit, qteSeq });
       // the real window starts in qteShown() once the prompt has painted;
       // this is only a fallback if the UI never mounts
-      later(() => {
+      const fallback = () => {
         // Only if the prompt never painted: once qteShown() ran, its
         // frame-aware window owns expiry — at sub-1fps 12 painted frames
         // outlast this wall fallback, which used to fail the chain unseen.
-        if (get().phase === "qte" && !qteWindow) failChain();
-      }, qteWindowMs(get().qteExtended) + 15000);
+        // Round 22: held (pause/context/save) is not "never painted" —
+        // defer instead of failing the chain unseen.
+        const st = get();
+        if (st.phase === "qte" && !qteWindow) {
+          if (st.contextLost || st.saveMenu) later(fallback, 800);
+          else failChain();
+        } else if (st.phase === "pause" && st.pausedFrom === "qte" && !qteWindow) later(fallback, 800);
+      };
+      later(fallback, qteWindowMs(get().qteExtended) + 15000);
       return;
     }
     rotate();
@@ -1025,6 +1036,24 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
   kickoffTurn = () => beginTurn();
 
+  // Round 22: shared resume for a held enemy-phase turn (manual
+  // Halt and auto-pause/context restore both land here). First
+  // idea was beginTurn() for any party head; that re-ticked
+  // poison/burn/aura/shield for a channeling Warden whose wrath
+  // timer was merely cleared by the pause. Better: re-arm the
+  // wrath release directly. Third pass: only a pause-potion
+  // revive (party head, not channeling) earns a fresh beginTurn.
+  function resumeHeldTurn() {
+    if (holdDone) return; // combo resumes on the sim clock
+    const me = current();
+    if (me?.side === "party" && me.channel) {
+      laterAfterFrames(() => {
+        if (get().phase === "enemy") releaseWrath();
+      }, 400);
+    } else if (me?.side === "party") beginTurn();
+    else laterAfterFrames(() => get().phase === "enemy" && runEnemy(), 400);
+  }
+
   return {
     phase: "title",
     pausedFrom: "explore",
@@ -1082,12 +1111,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         set({ phase: back });
         // A held combo (holdDone) resumes on the sim clock by itself;
         // only a plain enemy turn needs its wall timer re-armed.
-        if (back === "enemy" && !holdDone) {
-          // A pause-potion revive queues the hero ahead of the pending
-          // enemy: hand them the turn now instead of re-arming the enemy.
-          if (current()?.side === "party") beginTurn();
-          else laterAfterFrames(() => get().phase === "enemy" && runEnemy(), 400);
-        }
+        if (back === "enemy") resumeHeldTurn(); // round 22: wrath re-arm, revive beginTurn
         // qte: the remounted prompt calls qteShown(), which spends only
         // the time that was left when the tab hid
       }
@@ -1183,6 +1207,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     qteShown: (seq) => {
       const s = get();
       if (seq !== qteSeq || (s.phase !== "qte" && s.phase !== "fieldqte")) return;
+      // Round 22: a prompt mounting while graphics are lost must
+      // not start its window blind; ui re-fires qteShown on restore.
+      if (s.contextLost || s.saveMenu) return;
       // One window per prompt: a remount/re-render of the same prompt
       // must not reset it, and a resume after pause spends only the
       // remainder captured by pauseQteWindow().
@@ -1203,6 +1230,14 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       const expire = () => {
         const now = get();
         if (seq !== qteSeq || qteWindow?.seq !== seq) return;
+        // Round 22: expiry held while lost/behind save — the
+        // answer buttons are disabled then, so failing here was
+        // resolving unseen (pause normally clears this timer).
+        if (now.contextLost || now.saveMenu || now.phase === "pause") {
+          qteWindow.deadline = Date.now() + 400;
+          later(expire, 400);
+          return;
+        }
         if (sim.frames - qteWindow.frames0 < QTE_FRAMES) {
           qteWindow.deadline = Date.now() + 150;
           later(expire, 150);
@@ -1618,12 +1653,7 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
         // A held combo (holdDone) resumes on the sim clock by itself —
         // calling it here used to finish the turn and cancel the
         // remaining cuts. Only a plain enemy turn re-arms its timer.
-        if (back === "enemy" && !holdDone) {
-          // A pause-potion revive queues the hero ahead of the pending
-          // enemy: hand them the turn now instead of re-arming the enemy.
-          if (current()?.side === "party") beginTurn();
-          else laterAfterFrames(() => get().phase === "enemy" && runEnemy(), 400);
-        }
+        if (back === "enemy") resumeHeldTurn(); // round 22
         // qte: the remounted prompt calls qteShown(), which spends only
         // the time that was left when the menu opened
         return;
@@ -2157,6 +2187,10 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
     },
 
     tick: (dt) => {
+      // Round 22 timer guard: a negative/NaN frame delta rewound
+      // or NaN-poisoned the watch; watchDelta guards its callers,
+      // the store now guards itself too.
+      if (!Number.isFinite(dt) || dt <= 0) return;
       const s = get();
       // The watch runs during travel and battle — both QTE kinds included.
       // It pauses for talk and the menu (pause), and never runs before the
@@ -2399,8 +2433,14 @@ export function tryExit() {
   };
   writeAuto(save);
   useGame.setState({ hasSave: true, saves: listSaves() });
-  later(() => {
-    if (useGame.getState().phase !== "explore" || useGame.getState().region !== next) return;
+  const regionTalk = () => {
+    const st = useGame.getState();
+    // Round 22: pause/context loss inside the 600ms window ate
+    // the region talk forever (flag unset, no re-trigger) — defer
+    // like the forest intro instead of dropping it.
+    if (st.region !== next) return;
+    if (st.contextLost || st.saveMenu || st.phase === "pause") { later(regionTalk, 800); return; }
+    if (st.phase !== "explore") return;
     const flags = { ...useGame.getState().flags };
     if (next === "pond" && !flags.pondTalk) {
       flags.pondTalk = true;
@@ -2415,7 +2455,8 @@ export function tryExit() {
       useGame.setState({ flags });
       useGame.setState({ phase: "talk", talk: TALKS.castle, talkIndex: 0, afterTalk: "explore" });
     }
-  }, 600);
+  };
+  later(regionTalk, 600);
 }
 
 function startEncounter(id: string) {
@@ -2459,10 +2500,17 @@ function startEncounter(id: string) {
   else if (foes.some((f) => f.kind === "imp" || f.kind === "spore")) playSfx("Spore Imp Giggle", "ui");
   else playSfx("Sword Clash", "ui");
   const kickoffId = id;
-  later(() => {
+  const kickoff = () => {
     const now = useGame.getState();
-    if (now.phase === "choose" && now.encounterId === kickoffId) kickoffTurn();
-  }, 40);
+    if (now.encounterId !== kickoffId) return;
+    // Round 22: Halt/hide/context loss inside the 40ms window
+    // paused the phase, the guard failed, and resume landed in
+    // choose with beginTurn never called — an enemy queue head
+    // soft-locked the fight. Defer until truly back in choose.
+    if (now.contextLost || now.saveMenu || now.phase === "pause") { later(kickoff, 400); return; }
+    if (now.phase === "choose") kickoffTurn();
+  };
+  later(kickoff, 40);
 }
 
 export function movementBlocked(): string | null {
@@ -2484,7 +2532,7 @@ useGame.subscribe((s, prev) => {
       if (st.toast !== text) return;
       // The pause menu shows the toast (potion result); don't expire it
       // unseen under the menu.
-      if (st.phase === "pause") {
+      if (st.phase === "pause" || st.contextLost) { // round 22: not unseen behind the banner
         toastTimer = window.setTimeout(expire, 2600);
         return;
       }

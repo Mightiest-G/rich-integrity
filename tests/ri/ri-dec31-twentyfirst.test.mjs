@@ -53,11 +53,11 @@ test("round-20 audit: latched taps cleared while paused/lost", () => {
 });
 
 test("UI: entry/talk/QTE/load disabled, banner truthful + Reload reachable in QTE", () => {
-  assert.match(ui, /data-start-dose="trial" disabled=\{!assetsReady \|\| !!confirmDose \|\| contextLost\}/);
+  assert.match(ui, /data-start-dose="trial" aria-describedby=\{[^}]+\} disabled=\{!assetsReady \|\| !!confirmDose \|\| contextLost\}/);
   assert.match(ui, /data-talk\n\s+disabled=\{contextLost\}/);
   assert.equal((ui.match(/data-qte-answer disabled=\{contextLost\}/g) ?? []).length, 2);
-  assert.match(ui, /data-retry autoFocus disabled=\{!assetsReady \|\| contextLost\}/);
-  assert.match(ui, /data-again disabled=\{contextLost\}/);
+  assert.match(ui, /data-retry autoFocus aria-describedby=\{[^}]+\} disabled=\{!assetsReady \|\| contextLost\}/);
+  assert.match(ui, /data-again aria-describedby=\{[^}]+\} disabled=\{contextLost\}/);
   assert.match(ui, /disabled=\{!saves\.auto \|\| !assetsReady \|\| contextLost\}/);
   assert.match(ui, /controls are held/);
   assert.match(ui, /Starting is held/);
