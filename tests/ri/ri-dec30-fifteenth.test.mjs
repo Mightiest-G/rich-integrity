@@ -40,7 +40,7 @@ test("R and game keys ignore Ctrl/Cmd/Alt; R held behind Save/Load", () => {
 });
 
 test("QTE alert remounts per prompt so same digit re-announces", () => {
-  assert.equal((ui.match(/<p key=\{seq\} role="alert"/g) ?? []).length, 2);
+  assert.equal((ui.match(/announce && <p key=\{`\$\{seq\}-announce`\} role="alert"/g) ?? []).length, 2); // round 26 gated announcer
 });
 
 test("save parser reports invalid items/poison/position, clamps vigor whole", () => {

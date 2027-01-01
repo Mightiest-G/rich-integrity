@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type 
 import { ENCOUNTERS, HEROES, HERO_ORDER, JOKES, REGION_META, SPOTS, objective, skillsFor } from "./data.ts";
 import { joy, look } from "./input.ts";
 import { anchors, recenterOrbit, sim } from "./sim.ts";
-import { playQteCue } from "./audio.ts";
+import { playQteCue, playSfx } from "./audio.ts";
 import { crackStage, formatTime, useGame } from "./store.ts";
 import { BUILD_TAG } from "./build.ts";
 import { failedCritical } from "./assetGate.ts";
@@ -1250,6 +1250,18 @@ function Spells({ hero, level, div }: { hero: HeroId; level: number; div: number
   );
 }
 
+/** Round 26: one tab-visibility hook for every announcer that must
+ *  not speak into a hidden tab (QTE alert, victory, toast). */
+function useTabVisible() {
+  const [tabVisible, setTabVisible] = useState(() => typeof document === "undefined" || !document.hidden);
+  useEffect(() => {
+    const onVis = () => setTabVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+  return tabVisible;
+}
+
 /** Start the reaction window only once the prompt has actually painted
  *  (two rAFs after layout); under heavy lag the old 800 ms timer expired
  *  before the prompt was ever drawn. */
@@ -1266,12 +1278,7 @@ function useQteShown() {
   // an ears-only player got a window with no digit. Hold the cue
   // until the prompt is actually answerable, then play it once.
   const cuedSeq = useRef(-1);
-  const [tabVisible, setTabVisible] = useState(() => typeof document === "undefined" || !document.hidden);
-  useEffect(() => {
-    const onVis = () => setTabVisible(!document.hidden);
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
+  const tabVisible = useTabVisible();
   useEffect(() => {
     // Round 25: a prompt mounting in a hidden tab played its pitch
     // unseen and consumed the cue; hold until visible, then play.
@@ -1302,7 +1309,16 @@ function useQteShown() {
       cancelAnimationFrame(b);
       window.clearTimeout(t);
     };
-  }, [seq, shown, contextLost]);
+    // Round 26: saveMenu/tabVisible were missing — a prompt mounting
+    // behind Save/Load fired shown() once (held in the store, done
+    // latched) and nothing re-fired it on close, so the window never
+    // started and the chain fallback failed it unseen ~15s later
+    // (field QTE hung forever: it has no fallback). Re-fire on
+    // close/return; the store's one-window guard makes it a no-op
+    // when the window is already running.
+  }, [seq, shown, contextLost, saveMenu, tabVisible]);
+  // Round 26: the alert node itself must not mount blind (below).
+  return tabVisible && !contextLost && !saveMenu;
 }
 
 function Qte() {
@@ -1310,7 +1326,8 @@ function Qte() {
   const seq = useGame((s) => s.qteSeq);
   const answer = useGame((s) => s.answerQte);
   const contextLost = useGame((s) => s.contextLost); // round 21
-  useQteShown();
+  const saveMenu = useGame((s) => s.saveMenu);
+  const announce = useQteShown();
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-28 flex justify-center">
       <div className="pointer-events-auto rounded-2xl bg-ink/70 px-4 py-3 text-center">
@@ -1319,13 +1336,16 @@ function Qte() {
           {digit}
         </p>
         {/* key by seq: a repeated digit is identical alert text, which
-            screen readers do not re-announce without a remount */}
-        <p key={seq} role="alert" aria-live="assertive" className="sr-only">
+            screen readers do not re-announce without a remount.
+            Round 26: gated like the toast announcer — mounting hidden/
+            lost/behind Save spoke to nobody and never repeated, while
+            the cue+window correctly held. Remounts on return. */}
+        {announce && <p key={`${seq}-announce`} role="alert" aria-live="assertive" className="sr-only">
           Chain prompt: press {digit}
-        </p>
+        </p>}
         <div className="mt-3 grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
-            <button key={n} type="button" data-qte-answer disabled={contextLost} aria-label={`Answer ${n}${contextLost ? ", held while graphics recover" : ""}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink disabled:opacity-40" onClick={() => answer(n)}>
+            <button key={n} type="button" data-qte-answer disabled={contextLost || !!saveMenu} aria-label={`Answer ${n}${contextLost ? ", held while graphics recover" : saveMenu ? ", held while Save/Load is open" : ""}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink disabled:opacity-40" onClick={() => answer(n)}>
               {n}
             </button>
           ))}
@@ -1340,7 +1360,8 @@ function FieldQte() {
   const seq = useGame((s) => s.qteSeq);
   const answer = useGame((s) => s.answerQte);
   const contextLost = useGame((s) => s.contextLost); // round 21
-  useQteShown();
+  const saveMenu = useGame((s) => s.saveMenu);
+  const announce = useQteShown();
   if (!field) return null;
   const title = field.id === "fish" ? "Hook" : field.id === "pillars" ? "Pillar" : "Dodge";
   return (
@@ -1350,12 +1371,12 @@ function FieldQte() {
         <p className="font-display text-7xl text-paper" aria-hidden>
           {field.digit}
         </p>
-        <p key={seq} role="alert" aria-live="assertive" className="sr-only">
+        {announce && <p key={`${seq}-announce`} role="alert" aria-live="assertive" className="sr-only">
           {title} prompt {field.step + 1} of {field.steps}: press {field.digit}
-        </p>
+        </p>}
         <div className="mt-3 grid grid-cols-4 gap-2">
           {[1, 2, 3, 4].map((n) => (
-            <button key={n} type="button" data-qte-answer disabled={contextLost} aria-label={`Answer ${n}${contextLost ? ", held while graphics recover" : ""}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink disabled:opacity-40" onClick={() => answer(n)}>
+            <button key={n} type="button" data-qte-answer disabled={contextLost || !!saveMenu} aria-label={`Answer ${n}${contextLost ? ", held while graphics recover" : saveMenu ? ", held while Save/Load is open" : ""}`} className="min-h-12 w-12 rounded-full bg-paper font-display text-xl text-ink disabled:opacity-40" onClick={() => answer(n)}>
               {n}
             </button>
           ))}
@@ -1685,13 +1706,26 @@ function Victory() {
   // Pointer-hover holds the card; focus must NOT: the card focuses
   // itself on open, so an onFocus hold kept it up forever (round 9).
   const [held, setHeld] = useState(false);
+  const tabVisible = useTabVisible();
+  const fanfaredFor = useRef<object | null>(null);
+  useEffect(() => {
+    // Round 26: fanfare moved here from the store — played there it
+    // dropped into a hidden/lost tab and never replayed (audio drops,
+    // round 25), so a hidden victory returned silent. Once per card,
+    // only when it can actually be heard.
+    if (!v || contextLost || !tabVisible || fanfaredFor.current === v) return;
+    fanfaredFor.current = v;
+    playSfx("Victory Fanfare");
+  }, [v, contextLost, tabVisible]);
   useEffect(() => {
     // Round 23: mounting while lost stole focus from the banner to
     // a card that could not be read; on restore it never refocused,
     // so the summary was never announced. Skip blind, focus on
     // restore (cleanup below only restores on unmount/dismiss —
     // a context flip re-runs this effect, so guard the restore).
-    if (!v || contextLost) return;
+    // Round 26: + hidden tab — focus (the announcement) was stolen
+    // blind and never re-fired on return, unlike talk/toast/QTE.
+    if (!v || contextLost || !tabVisible) return;
     const prev = document.activeElement as HTMLElement | null;
     const btn = btnRef.current;
     btn?.focus();
@@ -1705,12 +1739,14 @@ function Victory() {
       if (prev && prev !== document.body && document.contains(prev)) prev.focus();
       else document.querySelector<HTMLElement>("[data-menu]")?.focus();
     };
-  }, [v, contextLost]);
+  }, [v, contextLost, tabVisible]);
   useEffect(() => {
-    if (!v || held || contextLost) return;
+    // Round 26: + hidden — the 6s auto-dismiss expired unseen in a
+    // hidden tab and the summary was gone before return.
+    if (!v || held || contextLost || !tabVisible) return;
     const id = window.setTimeout(close, 6000);
     return () => window.clearTimeout(id);
-  }, [v, close, held, contextLost]);
+  }, [v, close, held, contextLost, tabVisible]);
   if (!v) return null;
   return (
     <button ref={btnRef} type="button" data-victory disabled={contextLost} aria-label={`Victory. ${v.foes}. Plus ${v.xp} XP each. ${v.levels.join(". ")} ${v.items.length ? `Found: ${v.items.join(", ")}.` : "No items."} ${contextLost ? "Held while graphics recover." : "Dismiss victory summary."}`} className="pointer-events-auto absolute top-1/4 left-1/2 w-72 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-3xl bg-ink/90 p-4 text-center leak-ring" onClick={close} onPointerEnter={() => setHeld(true)} onPointerLeave={() => setHeld(false)}>
@@ -1730,12 +1766,7 @@ function Toast() {
   const toast = useGame((s) => s.toast);
   const toastSeq = useGame((s) => s.toastSeq);
   const contextLost = useGame((s) => s.contextLost);
-  const [tabVisible, setTabVisible] = useState(() => typeof document === "undefined" || !document.hidden);
-  useEffect(() => {
-    const onVis = () => setTabVisible(!document.hidden);
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
+  const tabVisible = useTabVisible();
   const floats = useGame((s) => s.floats);
   if (!toast && floats.length === 0) return null;
   return (

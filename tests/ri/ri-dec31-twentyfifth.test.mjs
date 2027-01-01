@@ -48,7 +48,7 @@ test("phase-truthful wording + confirm disabled reasons", () => {
 
 test("tag round25 in build, README, notes", async () => {
   const { BUILD_TAG } = await import("../../src/game/build.ts");
-  assert.equal(BUILD_TAG, "round25");
+  assert.equal(BUILD_TAG, "round26");
   assert.ok(read("docs/RELEASE_NOTES.md").includes("round25"));
-  assert.ok(read("README.md").includes("round25"));
+  assert.ok(read("README.md").includes("round26"));
 });

@@ -1,7 +1,25 @@
 # Rich Integrity — Release Notes
 
-Current build tag: `round25` (shown on Title and Halted;
+Current build tag: `round26` (shown on Title and Halted;
 `scripts/live-tag-check.mjs` walks the live chunks and asserts it).
+
+## round26 (six-games loop round 26, victory / QTE / hidden / announcer)
+
+- Victory hidden hold: focus (the announcement), the 6s
+  auto-dismiss and manual dismiss now hold in a hidden tab /
+  behind Save-Load, like talk/toast/QTE already did; the fanfare
+  plays from the card once it can be heard, instead of dropping
+  into a hidden tab and returning silent.
+- QTE announcer: the assertive alert no longer mounts hidden /
+  context-lost / behind Save-Load (it spoke to nobody and never
+  repeated); it remounts and re-announces on return, chain and
+  field prompts alike. Answer buttons disable behind Save-Load
+  with a spoken reason; answerQte itself refuses hidden/Save.
+- QTE window start re-fires when Save/Load closes or the tab
+  returns (deps were missing): a prompt mounting behind Save
+  previously never started its window — chain failed unseen via
+  the ~15s fallback, field QTE hung forever.
+- Tag round26. Suite tests/ri/ri-jan01-twentysixth.test.mjs.
 
 ## round25 (six-games loop round 25, hidden cue / phase / reasons)
 

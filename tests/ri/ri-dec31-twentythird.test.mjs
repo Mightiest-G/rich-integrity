@@ -26,12 +26,12 @@ test("qte cue held until answerable, once per seq", () => {
 
 test("victory/talk focus + dismiss held blind, refocus on restore", () => {
   assert.match(ui, /if \(contextLost \|\| document\.hidden\) return; \/\/ round 25: \+ hidden\s+btnRef\.current\?\.focus\(\);\s+\}, \[talk, index, contextLost\]\)/);
-  assert.match(ui, /if \(!v \|\| contextLost\) return;/);
+  assert.match(ui, /if \(!v \|\| contextLost \|\| !tabVisible\) return;/); // round 26 +hidden
   assert.match(ui, /if \(useGame\.getState\(\)\.victory\) return; \/\/ context flip, not dismiss/);
-  assert.match(ui, /\}, \[v, contextLost\]\);/);
+  assert.match(ui, /\}, \[v, contextLost, tabVisible\]\);/); // round 26
   assert.match(ui, /data-victory disabled=\{contextLost\}/);
   assert.match(ui, /Held while graphics recover\." : "Dismiss victory summary\./);
-  assert.match(store, /dismissVictory: \(\) => \{[\s\S]{0,300}if \(get\(\)\.contextLost\) return;/);
+  assert.match(store, /dismissVictory: \(\) => \{[\s\S]{0,400}if \(get\(\)\.contextLost \|\| get\(\)\.saveMenu/); // round 26
 });
 
 test("floats/toast expiry deferred, reload warning, tag round23", async () => {
@@ -41,5 +41,5 @@ test("floats/toast expiry deferred, reload warning, tag round23", async () => {
   assert.equal((ui.match(/Reloading restarts from your last save\./g) ?? []).length, 2);
   assert.match(ui, /data-context-reload\s+aria-describedby="ri-context-reason"/);
   const { BUILD_TAG } = await import("../../src/game/build.ts");
-  assert.equal(BUILD_TAG, "round25");
+  assert.equal(BUILD_TAG, "round26");
 });

@@ -50,7 +50,7 @@ test("toast seq re-arms identical repeats, hidden holds, banner/focus polish, ta
   assert.match(ui, /Round 24 focus fallback/);
   assert.match(ui, /!prev\.closest\("\[inert\]"\)/);
   const { BUILD_TAG } = await import("../../src/game/build.ts");
-  assert.equal(BUILD_TAG, "round25");
+  assert.equal(BUILD_TAG, "round26");
   assert.ok(read("docs/RELEASE_NOTES.md").includes("round24"));
-  assert.ok(read("README.md").includes("round25"));
+  assert.ok(read("README.md").includes("round26"));
 });

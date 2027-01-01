@@ -35,13 +35,13 @@ test("timers: kickoff + region talk defer, wrath resume, QTE/toast held, dt guar
   assert.match(store, /if \(st\.phase === "pause" \|\| st\.contextLost \|\| st\.saveMenu \|\| \(typeof document/);
   assert.match(store, /useGame\.getState\(\)\.contextLost\) later\(check, 200\);/);
   assert.match(ui, /if \(contextLost\) return;\s+\/\/ Round 22|Round 22: typewriter held/);
-  assert.match(ui, /if \(!v \|\| held \|\| contextLost\) return;/);
-  assert.match(ui, /\[seq, shown, contextLost\]/);
+  assert.match(ui, /if \(!v \|\| held \|\| contextLost \|\| !tabVisible\) return;/); // round 26 +hidden
+  assert.match(ui, /\[seq, shown, contextLost, saveMenu, tabVisible\]/); // round 26 deps
 });
 
 test("tag: build.ts round23 surfaced on title + Halted, live check full crawl", async () => {
   const { BUILD_TAG } = await import("../../src/game/build.ts");
-  assert.equal(BUILD_TAG, "round25");
+  assert.equal(BUILD_TAG, "round26");
   assert.equal((ui.match(/data-build-tag/g) ?? []).length, 2);
   const check = read("scripts/live-tag-check.mjs");
   assert.match(check, /seen\.size < 64/);

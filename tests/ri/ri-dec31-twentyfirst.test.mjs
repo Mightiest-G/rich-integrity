@@ -28,7 +28,7 @@ test("store: entry + gameplay actions gated, DOM exits kept", () => {
   assert.match(store, /loadFrom:[\s\S]{0,200}get\(\)\.contextLost/);
   assert.match(store, /retry:[\s\S]{0,120}get\(\)\.contextLost/);
   assert.match(store, /if \(s\.phase !== "talk" \|\| s\.contextLost\) return;/);
-  assert.match(store, /answerQte:[\s\S]{0,160}if \(s\.contextLost\) return;/);
+  assert.match(store, /answerQte:[\s\S]{0,320}if \(s\.contextLost \|\| s\.saveMenu/); // round 26 +hidden/Save
   assert.match(store, /function commit[\s\S]{0,300}if \(s\.contextLost\) return;/);
   assert.match(store, /if \(s\.contextLost && s\.phase !== "pause"\) return;/); // potion/antidote: Halted menu may dose
   assert.match(store, /if \(lost\) regroupHold\.cancel\(\);/);
@@ -55,7 +55,7 @@ test("round-20 audit: latched taps cleared while paused/lost", () => {
 test("UI: entry/talk/QTE/load disabled, banner truthful + Reload reachable in QTE", () => {
   assert.match(ui, /data-start-dose="trial" aria-describedby=\{[^}]+\} disabled=\{!assetsReady \|\| !!confirmDose \|\| contextLost\}/);
   assert.match(ui, /data-talk\n\s+disabled=\{contextLost\}/);
-  assert.equal((ui.match(/data-qte-answer disabled=\{contextLost\}/g) ?? []).length, 2);
+  assert.equal((ui.match(/data-qte-answer disabled=\{contextLost \|\| !!saveMenu\}/g) ?? []).length, 2); // round 26 +Save
   assert.match(ui, /data-retry autoFocus aria-describedby=\{[^}]+\} disabled=\{!assetsReady \|\| contextLost\}/);
   assert.match(ui, /data-again aria-describedby=\{[^}]+\} disabled=\{contextLost\}/);
   assert.match(ui, /disabled=\{!saves\.auto \|\| !assetsReady \|\| contextLost\}/);

@@ -645,8 +645,9 @@ export const useGame = create<GameStore>((set, get) => {
       floats: [],
     });
     const levels = grantXp(xp);
-    // shown (and timed) by the Victory card once the party is back in explore
-    playSfx("Victory Fanfare");
+    // shown (and timed) by the Victory card once the party is back in
+    // explore; round 26: the fanfare plays from the card itself so a
+    // hidden/lost victory replays it on return instead of dropping it
     set({ victory: { xp, items: got, levels, foes: [...new Set(foes)].join(", ") } });
   }
 
@@ -1216,7 +1217,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
       // Round 23: manual dismiss was the one victory path not held
       // blind (auto-dismiss already was) — Enter/click behind the
       // banner threw the summary away unseen.
-      if (get().contextLost) return;
+      // Round 26: + hidden/Save-Load — Enter behind either threw the
+      // summary away unseen (focus effect now also holds hidden).
+      if (get().contextLost || get().saveMenu || (typeof document !== "undefined" && document.hidden)) return;
       click();
       set({ victory: null });
     },
@@ -2174,7 +2177,9 @@ function hitEnemy(attacker: Fighter, target: Fighter, mult: number, fs: Fighter[
 
     answerQte: (digit) => {
       const s = get();
-      if (s.contextLost) return; // round 21: prompt held, window paused with it
+      // Round 26: + hidden/Save-Load — pad/key/click behind either
+      // resolved the prompt unseen while its window was held.
+      if (s.contextLost || s.saveMenu || (typeof document !== "undefined" && document.hidden)) return; // round 21: prompt held, window paused with it
       if (s.phase === "qte") {
         click();
         if (digit === s.qteDigit) successChain();

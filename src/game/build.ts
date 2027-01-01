@@ -3,4 +3,4 @@
  * could not be answered from the title screen or the live bundle
  * by name. Title + Halted show it; scripts/live-tag-check.mjs
  * walks the live chunks and asserts this exact tag is baked in. */
-export const BUILD_TAG = "round25";
+export const BUILD_TAG = "round26";
